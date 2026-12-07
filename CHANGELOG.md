@@ -2,17 +2,41 @@
 
 All notable changes to this accelerator are documented in this file. It builds on the upstream
 [Chat with your data solution accelerator](https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator)
-at upstream commit `b5848ec` (upstream pull request #2349); everything listed below is in addition to that
-baseline.
+and is kept in sync with upstream `main`, most recently at upstream commit `f54ac8f` (upstream pull request
+#2410, 2026-12-01); everything listed below is in addition to upstream.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/). The release number shown in the app footer comes from the
 `version` field of [src/frontend/package.json](src/frontend/package.json); keep it in sync with the latest entry below.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-07
+
+Synced with upstream `main` at `f54ac8f`.
+
+### Changed
+
+- Dependencies follow upstream: newer Python security floors (urllib3, certifi, oauthlib, PyJWT, anyio, langgraph-sdk) and OpenTelemetry pins, npm security overrides (js-yaml, brace-expansion, nanoid, postcss), and Vite 8.2.4.
+- Python and npm packages resolve from Microsoft's public package mirrors, as upstream does: the `[[tool.uv.index]]` in `pyproject.toml`, `.npmrc`, and the container images.
+- The container images and CI build the web app on Node.js 22, and the GitHub Actions in the workflows are pinned to commit SHAs.
+- CI also runs the pyright type check (`make typecheck`), and formatting follows black 26.
+- The post-deployment step installs only the `provision` dependency group and gives the deploying user the Container Apps Contributor role on the resource group.
+- The jumpbox VM in the private-networking topology is no longer pinned to availability zone 1.
+
+### Fixed
+
+- PostgreSQL deployments no longer fail on the PostgreSQL module's Advanced Threat Protection setting.
+- The quota-check CI helper checks the models this accelerator deploys (`gpt-5.6-sol` and `text-embedding-3-small`).
+
+### Security
+
+- While sign-in is on, the backend rejects chat, history, files, speech and admin API calls that don't carry a signed-in identity (`AZURE_REQUIRE_ADMIN_AUTH`, set from `ENABLE_EASY_AUTH`). Local runs keep it off: the dev Docker Compose stack and `.env.sample` set it to `false`; add `AZURE_REQUIRE_ADMIN_AUTH=false` to an existing `.env`.
+- Without `BACKEND_CORS_ORIGINS`, the backend no longer accepts cross-origin requests from any site while that check is on.
+- Web pages ingested by URL are stored with a base URL pointing at the source and a policy that blocks their scripts, so opening a citation can't run a page's scripts in the app's origin.
+
 ## [2.0.0] - 2026-12-07
 
-First public release of the accelerator baseline.
+First public release of the accelerator baseline, built on upstream commit `b5848ec` (upstream pull request #2349).
 
 ### Added
 

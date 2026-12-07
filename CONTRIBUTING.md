@@ -29,13 +29,17 @@ agreed first. Report security vulnerabilities privately, as described in [SECURI
 
 ## Set up a development environment
 
-Prerequisites: [uv](https://docs.astral.sh/uv/), Node.js 20 or 22, and Docker for the local stack.
+Prerequisites: [uv](https://docs.astral.sh/uv/), Node.js 22 or later, and Docker for the local stack.
 The [dev container](.devcontainer/) has everything installed.
 
 ```bash
 uv sync --group dev          # Python environment from pyproject.toml / uv.lock
 npm ci                       # web app and its test workspace
 ```
+
+As upstream does, Python and npm packages resolve from Microsoft's public package mirrors, configured
+by the `[[tool.uv.index]]` entry in `pyproject.toml` and by `.npmrc`; the lockfiles record those
+sources.
 
 Run the checks that CI runs before you open a pull request:
 
@@ -89,5 +93,13 @@ git remote add upstream https://github.com/Azure-Samples/chat-with-your-data-sol
 git fetch upstream
 git merge upstream/main      # resolve conflicts, then run the checks above
 ```
+
+Merge rather than rebase or squash, so the next sync starts from the last merged upstream commit.
+Regenerate generated files instead of hand-merging them: `uv lock`,
+`npm install --package-lock-only`, `az bicep build` for the compiled `main.json` templates, and
+`npx tsc -b` in `src/frontend` for `tsconfig.tsbuildinfo`. Keep this accelerator's sign-in design
+(Easy Auth on the web app and an internal backend; see
+[docs/authentication_setup.md](docs/authentication_setup.md)) when upstream changes authentication,
+and record each sync in [CHANGELOG.md](CHANGELOG.md).
 
 Thank you for your contribution!

@@ -115,7 +115,7 @@ The always-on set includes the managed identity, the Azure AI Foundry account an
 
 A single user-assigned managed identity holds every role assignment the workload needs, and application configuration is passed as environment variables rather than stored in a secret store. See [Managed identity and RBAC](managed_identity.md) for details.
 
-- **Sign-in.** `azd up` turns on Microsoft Entra ID sign-in for the web app (`ENABLE_EASY_AUTH`). The admin console and the `/api/admin` API require the Entra **Admin** app role; everyone else who signs in can chat. See [Authentication setup](authentication_setup.md).
+- **Sign-in.** `azd up` turns on Microsoft Entra ID sign-in for the web app (`ENABLE_EASY_AUTH`). The admin console and the `/api/admin` API require the Entra **Admin** app role; everyone else who signs in can chat. While sign-in is on, the backend also rejects any API call that doesn't carry a signed-in identity. See [Authentication setup](authentication_setup.md).
 - **Ingress.** The web app is the only entry point for browsers. The backend API and the ingestion worker have internal-only ingress, and the web app reverse-proxies `/api/*` to the backend. With `ENABLE_APP_GATEWAY=true`, the Container Apps environment is internal too, and an Application Gateway WAF v2 is the only way in from the internet; it routes to the web app and to the Microsoft 365 agent's `/api/messages`, never to the backend API. See [Application Gateway WAF edge](app_gateway_waf.md).
 - **Audit.** Admin actions (configuration changes and document uploads, URL ingests, reprocess runs and deletions) and user actions such as deleted chats are written to audit logs; the admin **Activity log** page lists the latest admin actions. See [Admin and configuration](admin.md).
 

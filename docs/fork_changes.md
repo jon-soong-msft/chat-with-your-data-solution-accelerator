@@ -11,12 +11,12 @@ This document starts with the upstream accelerator architecture. It then adds th
 
 | | |
 |---|---|
-| **Upstream baseline** | [Azure-Samples/chat-with-your-data-solution-accelerator](https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator) `main` @ `b5848ec` (2026-08-10) |
-| **Accelerator changes** | Release 2.0.0 on top of the baseline |
+| **Upstream baseline** | [Azure-Samples/chat-with-your-data-solution-accelerator](https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator) `main` @ `f54ac8f` (2026-12-01) |
+| **Accelerator changes** | Release 2.1.0 on top of the baseline |
 | **Release detail** | [CHANGELOG.md](../CHANGELOG.md) |
 
 To measure the change set, run
-`git diff --shortstat b5848ec HEAD`.
+`git diff --shortstat f54ac8f HEAD`.
 
 **How the diagrams are colour-coded:**
 
@@ -58,12 +58,12 @@ flowchart LR
 
 | Concern | Baseline behaviour |
 |---|---|
-| Entry points | Frontend, backend **and** Function app (anonymous HTTP routes) all have public ingress; no sign-in |
+| Entry points | Frontend, backend **and** Function app (anonymous HTTP routes) all have public ingress; sign-in is a manual post-deployment script (`setup_auth`: browser MSAL sign-in and Easy Auth on the backend) |
 | Retrieval and history | PostgreSQL + pgvector, using the `langgraph` orchestrator |
 | Models | `gpt-5.4-mini` chat, `gpt-5-mini` reasoning, `text-embedding-3-small` |
 | Network | Public endpoints, no VNet |
 | Identity | One user-assigned managed identity with RBAC; no app secrets |
-| Deployment | `azd up` prints the remaining manual steps (ACR build, post-deployment setup) |
+| Deployment | `azd up` prints the remaining manual steps (ACR build, post-deployment setup, sign-in setup) |
 
 ---
 
@@ -126,7 +126,7 @@ This layer adds new code and infrastructure on top of Layer 1.
 | # | Capability | Architectural change | Where |
 |---|---|---|---|
 | 1 | **Microsoft 365 Copilot custom engine agent** | Adds an Azure Bot (F0, `UserAssignedMSI`, no secrets), a bot identity, Teams and Microsoft 365 channels, and a new `ca-m365agent` Container App. The agent is a thin client of the backend `POST /api/conversation` SSE stream. It deploys only when `enableM365Agent` is set. | [src/m365_agent/](../src/m365_agent/), [infra/modules/m365-agent.bicep](../infra/modules/m365-agent.bicep), [m365_copilot_agent.md](m365_copilot_agent.md) |
-| 2 | **Entra ID sign-in and a private backend** | Container Apps Easy Auth on the frontend, controlled by `enableEasyAuth` (on by default). The backend ingress becomes **internal-only**, and the frontend reverse-proxies `/api/*` server-side, streaming SSE and large uploads. | [frontend_app.py](../src/frontend/frontend_app.py), [configure_easy_auth.ps1](../infra/scripts/post-provision/configure_easy_auth.ps1) |
+| 2 | **Entra ID sign-in and a private backend** | Container Apps Easy Auth on the frontend, controlled by `enableEasyAuth` (on by default) and configured by `azd up`. The backend ingress becomes **internal-only**, and the frontend reverse-proxies `/api/*` server-side, streaming SSE and large uploads. The backend keeps upstream's API identity check (`AZURE_REQUIRE_ADMIN_AUTH`), switched on and off with sign-in. Upstream's manual `setup_auth` script and browser MSAL sign-in, which protect its public backend, aren't needed and aren't included. | [frontend_app.py](../src/frontend/frontend_app.py), [configure_easy_auth.ps1](../infra/scripts/post-provision/configure_easy_auth.ps1), [authentication_setup.md](authentication_setup.md) |
 | 3 | **Domain-restricted web search** | The `agent_framework` orchestrator can ground on the Foundry-hosted web search tool, limited to `webSearchAllowedDomains`. Results use the shared citation formatter. | [agent_framework.py](../src/backend/core/providers/orchestrators/agent_framework.py), [citations.py](../src/backend/core/tools/citations.py) |
 | 4 | **Persona packages and prompt** | Everything user-facing comes from one folder, `personas/<CWYD_PERSONA>/`: the assistant's identity in the default system prompt, the web app's branding, greeting and starter questions, the AI Office, the Microsoft 365 app branding, and persona-owned azd settings (applied by the `preprovision` hook). The web app and images bake the persona in at build time. The default prompt also asks clarifying questions instead of rewriting a pasted letter. | [personas/README.md](../personas/README.md), [persona.py](../src/backend/core/persona.py), [definitions.py](../src/backend/core/agents/definitions.py) |
 | 5 | **Large-file ingestion and live status** | The upload cap rises from 50 to 200 MiB. Raw bytes go to Document Intelligence, which fixes out-of-memory failures on large PDFs. The backend is sized at 1 vCPU / 2 GiB and the functions app at 2 vCPU / 4 GiB. A new ingestion status API drives animated pipeline cards. | [ingestion_status.py](../src/functions/core/ingestion_status.py), [document_intelligence_parser.py](../src/functions/core/parsers/document_intelligence_parser.py) |

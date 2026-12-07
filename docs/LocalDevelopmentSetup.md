@@ -90,6 +90,8 @@ cp .env.sample .env
 
 The `.env` file is optional for the `backend-only` profile, so a fresh checkout boots the backend without any configuration.
 
+Local stacks have no sign-in in front of them, so the dev Docker Compose stack and `.env.sample` set `AZURE_REQUIRE_ADMIN_AUTH=false`, which lets anonymous callers use the API. If you run the backend from an older `.env`, add that line; otherwise API calls return `401`. See [Authentication setup](authentication_setup.md#the-api-requires-a-signed-in-identity).
+
 ## Run the frontend outside Docker
 
 To iterate on the web app with the Vite dev server, run it directly.

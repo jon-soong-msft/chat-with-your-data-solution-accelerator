@@ -39,6 +39,7 @@ npm ci
 ```
 uv run pytest
 make lint
+make typecheck
 npm test -- --run
 ```
 
