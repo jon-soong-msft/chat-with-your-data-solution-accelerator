@@ -14,15 +14,91 @@ from backend.core.agents.presets import (
     DEFAULT_ASSISTANT_TYPE,
     DEFAULT_POST_ANSWERING_FILTER_MESSAGE,
     DEFAULT_POST_ANSWERING_PROMPT,
+    AssistantType,
 )
-from backend.core.types import RuntimeConfig
-from backend.models.admin import AdminConfig
+from backend.core.types import AdminAuditAction, AdminAuditRecord, RuntimeConfig
+from backend.models.admin import AdminConfig, AdminConfigChange
 from backend.services.admin import (
     ConfigResolutionError,
+    build_admin_activity_entry,
+    config_changes,
     host_only,
     resolve_effective_config,
     utcnow_iso,
 )
+
+
+def test_config_changes_lists_set_and_cleared_fields_in_declaration_order() -> None:
+    before = RuntimeConfig(openai_temperature=0.5, search_top_k=5)
+    after = RuntimeConfig(
+        openai_temperature=0.9,
+        search_top_k=None,
+        ai_assistant_type=AssistantType.CONTRACT,
+        updated_by="admin-id",
+        updated_at="2026-11-16T10:00:00+00:00",
+    )
+    changes = config_changes(before, after)
+    assert [c.field for c in changes] == [
+        "openai_temperature",
+        "search_top_k",
+        "ai_assistant_type",
+    ]
+    assert changes[0] == AdminConfigChange(
+        field="openai_temperature", before=0.5, after=0.9
+    )
+    assert changes[1] == AdminConfigChange(field="search_top_k", before=5, after=None)
+    assert changes[2] == AdminConfigChange(
+        field="ai_assistant_type", before=None, after="contract assistant"
+    )
+
+
+def test_config_changes_first_patch_compares_against_no_overrides() -> None:
+    changes = config_changes(None, RuntimeConfig(content_safety_enabled=False))
+    assert changes == [
+        AdminConfigChange(field="content_safety_enabled", before=None, after=False)
+    ]
+
+
+def test_config_changes_is_empty_without_after_snapshot() -> None:
+    assert config_changes(None, None) == []
+    assert config_changes(RuntimeConfig(search_top_k=3), None) == []
+
+
+def test_build_admin_activity_entry_passes_document_receipt_through() -> None:
+    record = AdminAuditRecord(
+        id="row-1",
+        created_at="2026-11-16T09:30:00+00:00",
+        actor="admin-id",
+        actor_name="admin@contoso.example",
+        action=AdminAuditAction.UPLOAD_DOCUMENT,
+        target="report.pdf",
+        metadata={"filename": "report.pdf", "size_bytes": 11},
+    )
+    entry = build_admin_activity_entry(record)
+    assert entry.id == "row-1"
+    assert entry.created_at == "2026-11-16T09:30:00+00:00"
+    assert entry.actor == "admin-id"
+    assert entry.actor_name == "admin@contoso.example"
+    assert entry.action is AdminAuditAction.UPLOAD_DOCUMENT
+    assert entry.target == "report.pdf"
+    assert entry.changes == []
+    assert entry.metadata == {"filename": "report.pdf", "size_bytes": 11}
+
+
+def test_build_admin_activity_entry_reduces_config_change_to_diff() -> None:
+    record = AdminAuditRecord(
+        id="row-2",
+        created_at="2026-11-16T09:31:00+00:00",
+        actor="admin-id",
+        action=AdminAuditAction.PATCH_CONFIG,
+        before=RuntimeConfig(openai_max_tokens=1000),
+        after=RuntimeConfig(openai_max_tokens=2000, updated_by="admin-id"),
+    )
+    entry = build_admin_activity_entry(record)
+    assert entry.changes == [
+        AdminConfigChange(field="openai_max_tokens", before=1000, after=2000)
+    ]
+    assert entry.metadata == {}
 
 
 def test_utcnow_iso_returns_iso8601_with_utc_offset() -> None:

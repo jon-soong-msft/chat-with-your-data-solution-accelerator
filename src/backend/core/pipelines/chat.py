@@ -54,6 +54,7 @@ Behavior contracts
 """
 
 import logging
+from enum import StrEnum
 from typing import AsyncIterator, Awaitable, Callable, Sequence
 
 from backend.core.providers.orchestrators.base import OrchestratorBase
@@ -77,6 +78,20 @@ logger = logging.getLogger(__name__)
 # every orchestrator surfaces identical wording; callers pass it via
 # `run_chat(retrieval_hint=...)` only when a knowledge source is wired.
 KB_SEARCH_NARRATION = "Searching the knowledge base for relevant sources\u2026"
+
+
+class InputBlockCode(StrEnum):
+    """Closed set of `metadata.code` values on the `error` event a
+    safety guard emits when it blocks the user's message (Hard Rule #11).
+
+    `CONTENT_SAFETY` -- Azure AI Content Safety flagged the message.
+    `RAI_BLOCKED` -- the RAI agent classifier flagged the message.
+    `StrEnum` keeps the wire value the bare string clients already read.
+    """
+
+    CONTENT_SAFETY = "content_safety"
+    RAI_BLOCKED = "rai_blocked"
+
 
 # Type alias for the RAI screener callable. Returns True when input
 # is safe, False when unsafe. The pipeline never inspects the
@@ -124,7 +139,10 @@ async def run_chat(
             yield OrchestratorEvent(
                 channel=OrchestratorChannel.ERROR,
                 content="Input was blocked by the content safety guard.",
-                metadata={"code": "content_safety", "triggered": verdict.triggered},
+                metadata={
+                    "code": InputBlockCode.CONTENT_SAFETY,
+                    "triggered": verdict.triggered,
+                },
             )
             return
 
@@ -139,7 +157,7 @@ async def run_chat(
             yield OrchestratorEvent(
                 channel=OrchestratorChannel.ERROR,
                 content="Input was blocked by the RAI safety classifier.",
-                metadata={"code": "rai_blocked"},
+                metadata={"code": InputBlockCode.RAI_BLOCKED},
             )
             return
 
@@ -216,4 +234,4 @@ async def run_chat(
     yield OrchestratorEvent(channel=OrchestratorChannel.ANSWER, content=result.answer)
 
 
-__all__ = ["KB_SEARCH_NARRATION", "RaiScreener", "run_chat"]
+__all__ = ["InputBlockCode", "KB_SEARCH_NARRATION", "RaiScreener", "run_chat"]

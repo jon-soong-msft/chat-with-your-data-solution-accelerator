@@ -12,6 +12,7 @@ from backend.core.providers.orchestrators import registry as orchestrators_regis
 from backend.core.providers.llm.base import BaseLLMProvider
 from backend.core.providers.orchestrators.agent_framework import (
     KB_RETRIEVE_TOOL_NAME,
+    MAX_HOSTED_TOOL_CALLS,
     AgentFrameworkOrchestrator,
 )
 from backend.core.settings import (
@@ -19,6 +20,7 @@ from backend.core.settings import (
     FoundrySettings,
     OpenAISettings,
     SearchSettings,
+    WebSearchSettings,
 )
 from backend.core.types import ChatMessage, SearchResult
 
@@ -45,6 +47,8 @@ def _settings(
     settings.openai = MagicMock(spec=OpenAISettings)
     settings.openai.temperature = 0.0
     settings.openai.max_tokens = 1000
+    settings.web_search = MagicMock(spec=WebSearchSettings)
+    settings.web_search.allowed_domains = []
     return settings
 
 
@@ -755,6 +759,240 @@ async def test_run_skips_kb_tool_when_unconfigured() -> None:
     _ = [ev async for ev in orch.run([ChatMessage(role="user", content="hi")])]
 
     assert provider.build_calls[0]["extra_tools"] is None
+
+
+# ---------------------------------------------------------------------------
+# Web search -- domain-restricted hosted tool + web citation normalization
+# ---------------------------------------------------------------------------
+
+_WEB_DOMAINS = ["learn.microsoft.com", "example.org"]
+_GUIDE_URL = (
+    "https://learn.microsoft.com/en-us/azure/ai-services/policy-overview"
+    "?utm_source=openai"
+)
+
+
+def _settings_with_web_search(
+    domains: list[str] | None = None, *, kb_endpoint: str = "https://srch.example"
+) -> AppSettings:
+    settings = _settings_with_search(endpoint=kb_endpoint)
+    settings.web_search.allowed_domains = list(
+        _WEB_DOMAINS if domains is None else domains
+    )
+    return settings
+
+
+def test_build_web_search_tool_returns_none_without_allowed_domains() -> None:
+    orch = _make_orchestrator(settings=_settings_with_web_search(domains=[]))
+    assert orch._build_web_search_tool() is None
+
+
+def test_build_web_search_tool_restricts_results_to_allowed_domains() -> None:
+    orch = _make_orchestrator(settings=_settings_with_web_search())
+    tool = orch._build_web_search_tool()
+    assert tool is not None
+    payload = tool.as_dict()
+    assert payload["type"] == "web_search"
+    assert payload["filters"] == {"allowed_domains": _WEB_DOMAINS}
+    assert payload["search_context_size"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_run_forwards_kb_and_web_search_tools_to_build_agent() -> None:
+    agent = _FakeAgent(updates=[_update(_text_block("ok"))])
+    provider = _FakeAgentsProvider(agent=agent)
+    orch = _make_orchestrator(settings=_settings_with_web_search(), agents=provider)
+
+    _ = [ev async for ev in orch.run([ChatMessage(role="user", content="hi")])]
+
+    extra_tools = provider.build_calls[0]["extra_tools"]
+    assert extra_tools is not None
+    assert [tool["type"] for tool in extra_tools] == ["mcp", "web_search"]
+    assert extra_tools[1]["filters"] == {"allowed_domains": _WEB_DOMAINS}
+
+
+@pytest.mark.asyncio
+async def test_run_forwards_web_search_tool_without_kb() -> None:
+    agent = _FakeAgent(updates=[_update(_text_block("ok"))])
+    provider = _FakeAgentsProvider(agent=agent)
+    orch = _make_orchestrator(
+        settings=_settings_with_web_search(kb_endpoint=""), agents=provider
+    )
+
+    _ = [ev async for ev in orch.run([ChatMessage(role="user", content="hi")])]
+
+    extra_tools = provider.build_calls[0]["extra_tools"]
+    assert extra_tools is not None
+    assert [tool["type"] for tool in extra_tools] == ["web_search"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supports_reasoning", [True, False])
+async def test_run_caps_hosted_tool_calls_when_web_search_enabled(
+    supports_reasoning: bool,
+) -> None:
+    """With web search on, the run bounds the server-side tool loop so a
+    question the allowed sites can't answer cannot re-search until the
+    deployment's token rate limit trips."""
+    agent = _FakeAgent(updates=[_update(_text_block("ok"))])
+    orch = _make_orchestrator(
+        settings=_settings_with_web_search(),
+        agents=_FakeAgentsProvider(agent=agent),
+        supports_reasoning=supports_reasoning,
+    )
+
+    _ = [ev async for ev in orch.run([ChatMessage(role="user", content="hi")])]
+
+    assert agent.run_calls[0]["options"]["max_tool_calls"] == MAX_HOSTED_TOOL_CALLS
+
+
+@pytest.mark.asyncio
+async def test_run_leaves_tool_calls_uncapped_without_web_search() -> None:
+    agent = _FakeAgent(updates=[_update(_text_block("ok"))])
+    orch = _make_orchestrator(
+        settings=_settings_with_web_search(domains=[]),
+        agents=_FakeAgentsProvider(agent=agent),
+    )
+
+    _ = [ev async for ev in orch.run([ChatMessage(role="user", content="hi")])]
+
+    assert "max_tool_calls" not in agent.run_calls[0]["options"]
+
+
+@pytest.mark.asyncio
+async def test_run_emits_tool_event_for_web_search_call() -> None:
+    web_call = SimpleNamespace(
+        type="search_tool_call",
+        call_id="ws_1",
+        tool_name="web_search",
+        arguments={"type": "search", "query": "annual leave policy"},
+    )
+    agent = _FakeAgent(updates=[_update(web_call), _update(_text_block("ok"))])
+    orch = _make_orchestrator(
+        settings=_settings_with_web_search(), agents=_FakeAgentsProvider(agent=agent)
+    )
+
+    events = [ev async for ev in orch.run([ChatMessage(role="user", content="hi")])]
+
+    tool_events = [e for e in events if e.channel == "tool"]
+    assert len(tool_events) == 1
+    assert tool_events[0].content == "web_search"
+    assert tool_events[0].metadata["id"] == "ws_1"
+    assert "annual leave policy" in tool_events[0].metadata["arguments"]
+
+
+@pytest.mark.asyncio
+async def test_run_numbers_web_citations_alongside_kb_citations() -> None:
+    """A KB marker and a web-search markdown link in one answer both become
+    positional `[docN]` markers, and the web citation keeps its page URL so
+    the frontend opens the source site."""
+    kb_marker = "【4:0†source】"
+    web_link = f"([learn.microsoft.com]({_GUIDE_URL}))"
+    answer = f"Plan A covers dental care {kb_marker}. Flu shots are free {web_link}."
+    kb_start = answer.index(kb_marker)
+    web_start = answer.index(web_link)
+    agent = _FakeAgent(
+        updates=[
+            _update(
+                _text_block(answer),
+                _citation_block(
+                    url="mcp://searchindex/doc-1",
+                    title="mcp://searchindex/doc-1",
+                    annotated_regions=[
+                        {
+                            "type": "text_span",
+                            "start_index": kb_start,
+                            "end_index": kb_start + len(kb_marker),
+                        }
+                    ],
+                ),
+                _citation_block(
+                    url=_GUIDE_URL,
+                    title="Leave Policy Overview",
+                    annotated_regions=[
+                        {
+                            "type": "text_span",
+                            "start_index": web_start,
+                            "end_index": web_start + len(web_link),
+                        }
+                    ],
+                ),
+            ),
+        ]
+    )
+    orch = _make_orchestrator(
+        settings=_settings_with_web_search(), agents=_FakeAgentsProvider(agent=agent)
+    )
+
+    events = [ev async for ev in orch.run([ChatMessage(role="user", content="hi")])]
+
+    answer_events = [e for e in events if e.channel == "answer"]
+    assert answer_events[0].content == (
+        "Plan A covers dental care [doc1]. Flu shots are free [doc2]."
+    )
+    citation_events = [e for e in events if e.channel == "citation"]
+    assert [e.metadata["id"] for e in citation_events] == ["[doc1]", "[doc2]"]
+    assert citation_events[1].metadata["url"] == _GUIDE_URL
+    assert citation_events[1].metadata["title"] == "Leave Policy Overview"
+
+
+@pytest.mark.asyncio
+async def test_run_numbers_web_citations_after_pgvector_sources() -> None:
+    """On the app-side (pgvector) grounding path, web citations are appended
+    after the retrieved `[docN]` sources so positional indexing stays valid."""
+    llm = MagicMock(spec=BaseLLMProvider)
+    llm.supports_reasoning = AsyncMock(return_value=False)
+    llm.embed = AsyncMock(return_value=SimpleNamespace(vectors=[[0.1]]))
+    search = MagicMock()
+    search.search = AsyncMock(
+        return_value=[
+            SearchResult(
+                id="k1",
+                content="Plan A is a health plan with dental cover.",
+                title="PlanA.pdf",
+                url="",
+                score=0.9,
+            ),
+        ]
+    )
+    web_link = f"([learn.microsoft.com]({_GUIDE_URL}))"
+    answer = f"Plan A covers dental care [doc1]. Flu shot guidance {web_link}."
+    web_start = answer.index(web_link)
+    agent = _FakeAgent(
+        updates=[
+            _update(
+                _text_block(answer),
+                _citation_block(
+                    url=_GUIDE_URL,
+                    title="Leave Policy Overview",
+                    annotated_regions=[
+                        {
+                            "type": "text_span",
+                            "start_index": web_start,
+                            "end_index": web_start + len(web_link),
+                        }
+                    ],
+                ),
+            )
+        ]
+    )
+    orch = AgentFrameworkOrchestrator(
+        settings=_settings_with_web_search(kb_endpoint=""),
+        llm=llm,
+        agents=_FakeAgentsProvider(agent=agent),
+        db=object(),
+        search=search,
+    )
+
+    events = [ev async for ev in orch.run([ChatMessage(role="user", content="q")])]
+
+    answer_events = [e for e in events if e.channel == "answer"]
+    assert answer_events[0].content == (
+        "Plan A covers dental care [doc1]. Flu shot guidance [doc2]."
+    )
+    citation_events = [e for e in events if e.channel == "citation"]
+    assert [e.metadata["id"] for e in citation_events] == ["[doc1]", "[doc2]"]
+    assert citation_events[1].metadata["url"] == _GUIDE_URL
 
 
 # ---------------------------------------------------------------------------

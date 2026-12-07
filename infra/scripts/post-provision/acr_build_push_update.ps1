@@ -4,7 +4,9 @@
     revisions to all three Container Apps (frontend, backend, function).
 .DESCRIPTION
     Uses ACR Tasks (remote build — no local Docker required) to build images
-    from docker/Dockerfile.*, then updates the deployed Container Apps.
+    from docker/Dockerfile.*, then updates the deployed Container Apps. The
+    images bake in the persona package named by CWYD_PERSONA (default
+    "default"; see personas/README.md).
     Works for both plain and WAF (private networking) deployments: the ACR
     is temporarily unlocked for the remote build and re-locked on exit.
 .PARAMETER ResourceGroupName
@@ -41,7 +43,8 @@ $env:PYTHONUTF8       = '1'
 $Services = @(
     [pscustomobject]@{ Name = 'rag-frontend';  Dockerfile = 'docker/Dockerfile.frontend';  ServiceTag = 'frontend' },
     [pscustomobject]@{ Name = 'rag-backend';   Dockerfile = 'docker/Dockerfile.backend';   ServiceTag = 'backend'  },
-    [pscustomobject]@{ Name = 'rag-functions'; Dockerfile = 'docker/Dockerfile.functions'; ServiceTag = 'function' }
+    [pscustomobject]@{ Name = 'rag-functions'; Dockerfile = 'docker/Dockerfile.functions'; ServiceTag = 'function' },
+    [pscustomobject]@{ Name = 'rag-m365agent'; Dockerfile = 'docker/Dockerfile.m365agent'; ServiceTag = 'm365agent'; Optional = $true }
 )
 
 # Tracks whether THIS run temporarily opened a WAF-locked ACR (for cleanup)
@@ -144,6 +147,15 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot  = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ScriptDir))
 Write-Info "Repo root : $RepoRoot"
 
+# Persona package baked into the images (personas/README.md).
+$Persona = if ($env:CWYD_PERSONA -and $env:CWYD_PERSONA.Trim()) { $env:CWYD_PERSONA.Trim() } else { 'default' }
+if (-not (Test-Path (Join-Path $RepoRoot "personas/$Persona/persona.json"))) {
+    Write-Error ("Persona '$Persona' not found: personas/$Persona/persona.json is missing. " +
+        "Set CWYD_PERSONA to a folder under personas/.")
+    exit 1
+}
+Write-Success "Persona : $Persona"
+
 if (-not $AcrName) {
     $AcrName = az acr list --resource-group $ResourceGroupName --query "[0].name" --output tsv 2>$null
 }
@@ -160,6 +172,36 @@ if ([string]::IsNullOrWhiteSpace($MiClientId)) {
 } else {
     Write-Success "UAMI client id : $MiClientId"
 }
+
+$containerApps = @()
+$caJson = az containerapp list --resource-group $ResourceGroupName --output json 2>$null
+if (-not [string]::IsNullOrWhiteSpace($caJson)) {
+    $containerApps = $caJson | ConvertFrom-Json
+}
+Write-Info "Found $($containerApps.Count) Container App(s) in '$ResourceGroupName'"
+
+function Get-ServiceAppName {
+    param([string]$ServiceTag)
+    # Primary: azd-service-name tag set by azd provision
+    $name = ($containerApps |
+        Where-Object { $_.tags -and $_.tags.'azd-service-name' -eq $ServiceTag } |
+        Select-Object -First 1).name
+    # Fallback: Bicep naming convention  ca-<service>-<suffix>
+    if ([string]::IsNullOrWhiteSpace($name)) {
+        $name = ($containerApps |
+            Where-Object { $_.name -like "ca-$ServiceTag-*" } |
+            Select-Object -First 1).name
+    }
+    return $name
+}
+
+# Optional services (e.g. the Microsoft 365 agent, gated by enableM365Agent)
+# are only built when their Container App was provisioned.
+$Services = @($Services | Where-Object {
+    $optional = $_.PSObject.Properties['Optional'] -and $_.Optional
+    -not $optional -or -not [string]::IsNullOrWhiteSpace((Get-ServiceAppName $_.ServiceTag))
+})
+Write-Info "Services to build: $(($Services | ForEach-Object { $_.Name }) -join ', ')"
 Write-Elapsed
 
 # =============================================================================
@@ -189,20 +231,34 @@ try {
         Write-Info "  Copying build context..."
         Copy-Item -Path (Join-Path $RepoRoot 'src')            -Destination $contextDir -Recurse
         Copy-Item -Path (Join-Path $RepoRoot 'docker')         -Destination $contextDir -Recurse
+        Copy-Item -Path (Join-Path $RepoRoot 'personas')       -Destination $contextDir -Recurse
         Copy-Item -Path (Join-Path $RepoRoot 'pyproject.toml') -Destination $contextDir
         Copy-Item -Path (Join-Path $RepoRoot 'uv.lock')        -Destination $contextDir
 
-        Write-Info "  Submitting to ACR Tasks — streaming build log..."
+        # NOTE: `--no-logs` is deliberate. Streaming ACR Task logs through the
+        # Azure CLI crashes on Windows consoles: `az.cmd` launches
+        # `python.exe -IBm azure.cli` (isolated mode), which ignores
+        # PYTHONIOENCODING, and `acr/_stream_utils.py` calls `colorama.init()`
+        # unconditionally. Any non-cp1252 character in the build output (e.g.
+        # vite's U+2713 check mark) then raises UnicodeEncodeError and aborts
+        # the command even though the server-side build is fine.
+        # `--no-logs` still waits for completion and still sets a correct exit
+        # code, so build failures are detected exactly as before.
+        Write-Info "  Submitting to ACR Tasks — waiting for build to complete..."
         az acr build `
             --registry $AcrName `
             --image    "$($svc.Name):$Tag" `
             --file     $svc.Dockerfile `
+            --build-arg "CWYD_PERSONA=$Persona" `
+            --no-logs `
             $contextDir
         $buildExit = $LASTEXITCODE
         Remove-Item $contextDir -Recurse -Force -ErrorAction SilentlyContinue
 
         if ($buildExit -ne 0) {
-            Write-Error "Build failed for $($svc.Name). See ACR Task log above."
+            Write-Error ("Build failed for $($svc.Name). Retrieve the log with: " +
+                "az acr task logs --registry $AcrName --run-id <runId>  " +
+                "(list runs: az acr task list-runs --registry $AcrName --top 5 -o table)")
             exit 1
         }
         Write-Success "$($svc.Name):$Tag pushed"
@@ -217,26 +273,9 @@ Write-Elapsed
 # =============================================================================
 Write-Step 3 $totalSteps "Deploy New Revisions to Container Apps"
 
-$containerApps = @()
-$caJson = az containerapp list --resource-group $ResourceGroupName --output json 2>$null
-if (-not [string]::IsNullOrWhiteSpace($caJson)) {
-    $containerApps = $caJson | ConvertFrom-Json
-}
-Write-Info "Found $($containerApps.Count) Container App(s) in '$ResourceGroupName'"
-
 foreach ($svc in $Services) {
     Write-Host ""
-    # Primary: azd-service-name tag set by azd provision
-    $appName = ($containerApps |
-        Where-Object { $_.tags -and $_.tags.'azd-service-name' -eq $svc.ServiceTag } |
-        Select-Object -First 1).name
-
-    # Fallback: Bicep naming convention  ca-<service>-<suffix>
-    if ([string]::IsNullOrWhiteSpace($appName)) {
-        $appName = ($containerApps |
-            Where-Object { $_.name -like "ca-$($svc.ServiceTag)-*" } |
-            Select-Object -First 1).name
-    }
+    $appName = Get-ServiceAppName $svc.ServiceTag
 
     if ([string]::IsNullOrWhiteSpace($appName)) {
         Write-Warn "No Container App found for service tag '$($svc.ServiceTag)' — skipping"

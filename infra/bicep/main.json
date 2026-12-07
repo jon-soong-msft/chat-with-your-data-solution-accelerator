@@ -5,8 +5,8 @@
   "metadata": {
     "_generator": {
       "name": "bicep",
-      "version": "0.46.1.21595",
-      "templateHash": "6491163985160595286"
+      "version": "0.40.2.10011",
+      "templateHash": "10698991329614814446"
     }
   },
   "parameters": {
@@ -36,7 +36,7 @@
     "azureAiServiceLocation": {
       "type": "string",
       "metadata": {
-        "description": "Required. Region for AI Services / Foundry deployments. Restricted to regions with GPT-5.1 GlobalStandard availability."
+        "description": "Required. Region for AI Services / Foundry deployments. Restricted to regions with GPT-5.6 GlobalStandard availability."
       }
     },
     "databaseType": {
@@ -53,9 +53,16 @@
         "description": "Optional. How an uploaded document is picked up for indexing. direct_enqueue: the backend admin upload enqueues the doc-processing message itself (works without an Event Grid subscription). event_grid: a storage Event Grid subscription fans BlobCreated/BlobDeleted to the blob-events queue and the blob_event Function translates each (create -> ingest, delete -> de-index), so the backend writes the blob only (no double-ingest). Flip to event_grid only after the blob_event Function blueprint is deployed."
       }
     },
+    "webSearchAllowedDomains": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional. Comma-separated domains the agent_framework orchestrator may ground on through the hosted Foundry web search tool (Microsoft-managed Bing, results restricted to these domains). Empty disables web search."
+      }
+    },
     "gptModelName": {
       "type": "string",
-      "defaultValue": "gpt-5.4-mini",
+      "defaultValue": "gpt-5.6-sol",
       "minLength": 1,
       "metadata": {
         "description": "Optional. Primary chat model deployment name."
@@ -63,7 +70,7 @@
     },
     "gptModelVersion": {
       "type": "string",
-      "defaultValue": "2026-03-17",
+      "defaultValue": "2026-07-09",
       "metadata": {
         "description": "Optional. Primary chat model version."
       }
@@ -81,36 +88,6 @@
       "minValue": 1,
       "metadata": {
         "description": "Optional. Token capacity (thousands of TPM) for the primary chat model."
-      }
-    },
-    "reasoningModelName": {
-      "type": "string",
-      "defaultValue": "gpt-5-mini",
-      "minLength": 1,
-      "metadata": {
-        "description": "Optional. Reasoning model deployment name (surfaced via the SSE reasoning channel)."
-      }
-    },
-    "reasoningModelVersion": {
-      "type": "string",
-      "defaultValue": "2025-08-07",
-      "metadata": {
-        "description": "Optional. Reasoning model version."
-      }
-    },
-    "reasoningModelDeploymentType": {
-      "type": "string",
-      "defaultValue": "GlobalStandard",
-      "metadata": {
-        "description": "Optional. SKU for the reasoning model deployment."
-      }
-    },
-    "reasoningModelCapacity": {
-      "type": "int",
-      "defaultValue": 50,
-      "minValue": 1,
-      "metadata": {
-        "description": "Optional. Token capacity for the reasoning model."
       }
     },
     "embeddingModelName": {
@@ -192,6 +169,15 @@
         "description": "Optional. Deploy Application Insights and wire diagnostics. Log Analytics is always deployed because the Container Apps Environment requires it."
       }
     },
+    "logAnalyticsRetentionInDays": {
+      "type": "int",
+      "defaultValue": 365,
+      "minValue": 30,
+      "maxValue": 730,
+      "metadata": {
+        "description": "Optional. Days the Log Analytics workspace keeps logs available to query (the workspace default retention, which tables without their own setting follow)."
+      }
+    },
     "existingLogAnalyticsWorkspaceId": {
       "type": "string",
       "defaultValue": "",
@@ -230,6 +216,13 @@
       "metadata": {
         "description": "Optional. Principal type of the deploying user."
       }
+    },
+    "enableEasyAuth": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Optional. Whether Microsoft Entra ID sign-in (Easy Auth) fronts the frontend Container App. Sets its EASY_AUTH_ENABLED flag so the frontend proxy forwards the identity headers Easy Auth sets and drops them otherwise. Easy Auth itself is configured by the postprovision hook."
+      }
     }
   },
   "variables": {
@@ -261,19 +254,6 @@
         "sku": {
           "name": "[parameters('gptModelDeploymentType')]",
           "capacity": "[parameters('gptModelCapacity')]"
-        },
-        "raiPolicyName": "Microsoft.DefaultV2"
-      },
-      {
-        "name": "[parameters('reasoningModelName')]",
-        "model": {
-          "format": "OpenAI",
-          "name": "[parameters('reasoningModelName')]",
-          "version": "[parameters('reasoningModelVersion')]"
-        },
-        "sku": {
-          "name": "[parameters('reasoningModelDeploymentType')]",
-          "capacity": "[parameters('reasoningModelCapacity')]"
         },
         "raiPolicyName": "Microsoft.DefaultV2"
       },
@@ -345,8 +325,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "4217214652648169338"
+              "version": "0.40.2.10011",
+              "templateHash": "10248411268504604466"
             }
           },
           "parameters": {
@@ -438,6 +418,9 @@
           },
           "tags": {
             "value": "[variables('allTags')]"
+          },
+          "retentionInDays": {
+            "value": "[parameters('logAnalyticsRetentionInDays')]"
           }
         },
         "template": {
@@ -446,8 +429,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "3561501102733674034"
+              "version": "0.40.2.10011",
+              "templateHash": "6132052614962904111"
             }
           },
           "parameters": {
@@ -578,8 +561,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "2461614014827306322"
+              "version": "0.40.2.10011",
+              "templateHash": "15070417048696481486"
             }
           },
           "parameters": {
@@ -739,8 +722,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "8348022486141626008"
+              "version": "0.40.2.10011",
+              "templateHash": "4389573214684782384"
             }
           },
           "parameters": {
@@ -866,8 +849,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "7677890268465434115"
+              "version": "0.40.2.10011",
+              "templateHash": "17183195607730635546"
             }
           },
           "parameters": {
@@ -1114,8 +1097,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "5315493943580072668"
+              "version": "0.40.2.10011",
+              "templateHash": "8048341741400953250"
             }
           },
           "parameters": {
@@ -1248,8 +1231,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "10850915666423951876"
+              "version": "0.40.2.10011",
+              "templateHash": "16897511525535008834"
             }
           },
           "parameters": {
@@ -1439,8 +1422,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "10850915666423951876"
+              "version": "0.40.2.10011",
+              "templateHash": "16897511525535008834"
             }
           },
           "parameters": {
@@ -1625,8 +1608,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "10009140357497945010"
+              "version": "0.40.2.10011",
+              "templateHash": "14102065108937165497"
             }
           },
           "parameters": {
@@ -1814,8 +1797,8 @@
                   "metadata": {
                     "_generator": {
                       "name": "bicep",
-                      "version": "0.46.1.21595",
-                      "templateHash": "490514611876211300"
+                      "version": "0.40.2.10011",
+                      "templateHash": "9079427575207677652"
                     }
                   },
                   "parameters": {
@@ -2033,8 +2016,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "14116608463414189185"
+              "version": "0.40.2.10011",
+              "templateHash": "5109080093722346729"
             }
           },
           "parameters": {
@@ -2209,8 +2192,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "11406955295990414545"
+              "version": "0.40.2.10011",
+              "templateHash": "13383752379091654189"
             }
           },
           "parameters": {
@@ -2467,8 +2450,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "6242014898061728245"
+              "version": "0.40.2.10011",
+              "templateHash": "12563293164309384638"
             }
           },
           "parameters": {
@@ -2686,8 +2669,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "14203486816443773061"
+              "version": "0.40.2.10011",
+              "templateHash": "6879467156388862967"
             }
           },
           "parameters": {
@@ -2783,7 +2766,7 @@
           "resources": [
             {
               "type": "Microsoft.DBforPostgreSQL/flexibleServers",
-              "apiVersion": "2026-01-01-preview",
+              "apiVersion": "2025-08-01",
               "name": "[parameters('name')]",
               "location": "[parameters('location')]",
               "tags": "[parameters('tags')]",
@@ -2811,7 +2794,7 @@
             },
             {
               "type": "Microsoft.DBforPostgreSQL/flexibleServers/firewallRules",
-              "apiVersion": "2026-01-01-preview",
+              "apiVersion": "2025-08-01",
               "name": "[format('{0}/{1}', parameters('name'), 'AllowAllAzureServicesAndResourcesWithinAzureIps')]",
               "properties": {
                 "startIpAddress": "0.0.0.0",
@@ -2823,7 +2806,7 @@
             },
             {
               "type": "Microsoft.DBforPostgreSQL/flexibleServers/firewallRules",
-              "apiVersion": "2026-01-01-preview",
+              "apiVersion": "2025-08-01",
               "name": "[format('{0}/{1}', parameters('name'), 'AllowAll')]",
               "properties": {
                 "startIpAddress": "0.0.0.0",
@@ -2841,7 +2824,7 @@
                 "batchSize": 1
               },
               "type": "Microsoft.DBforPostgreSQL/flexibleServers/administrators",
-              "apiVersion": "2026-01-01-preview",
+              "apiVersion": "2025-08-01",
               "name": "[format('{0}/{1}', parameters('name'), parameters('administrators')[copyIndex()].objectId)]",
               "properties": {
                 "principalName": "[parameters('administrators')[copyIndex()].principalName]",
@@ -2860,7 +2843,7 @@
                 "count": "[length(parameters('databases'))]"
               },
               "type": "Microsoft.DBforPostgreSQL/flexibleServers/databases",
-              "apiVersion": "2026-01-01-preview",
+              "apiVersion": "2025-08-01",
               "name": "[format('{0}/{1}', parameters('name'), parameters('databases')[copyIndex()].name)]",
               "properties": {
                 "charset": "[coalesce(tryGet(parameters('databases')[copyIndex()], 'charset'), 'UTF8')]",
@@ -2879,7 +2862,7 @@
                 "batchSize": 1
               },
               "type": "Microsoft.DBforPostgreSQL/flexibleServers/configurations",
-              "apiVersion": "2026-01-01-preview",
+              "apiVersion": "2025-08-01",
               "name": "[format('{0}/{1}', parameters('name'), parameters('configurations')[copyIndex()].name)]",
               "properties": {
                 "value": "[parameters('configurations')[copyIndex()].value]",
@@ -2897,7 +2880,7 @@
               "metadata": {
                 "description": "The fully qualified domain name of the PostgreSQL Flexible Server."
               },
-              "value": "[reference(resourceId('Microsoft.DBforPostgreSQL/flexibleServers', parameters('name')), '2026-01-01-preview').fullyQualifiedDomainName]"
+              "value": "[reference(resourceId('Microsoft.DBforPostgreSQL/flexibleServers', parameters('name')), '2025-08-01').fullyQualifiedDomainName]"
             },
             "name": {
               "type": "string",
@@ -2962,8 +2945,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "3583897403640813084"
+              "version": "0.40.2.10011",
+              "templateHash": "17035460499259164970"
             }
           },
           "parameters": {
@@ -3164,8 +3147,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "3602507280793105823"
+              "version": "0.40.2.10011",
+              "templateHash": "1030498939350515520"
             }
           },
           "parameters": {
@@ -3328,6 +3311,9 @@
           "workloadProfileName": {
             "value": "Consumption"
           },
+          "ingressExternal": {
+            "value": false
+          },
           "ingressTargetPort": {
             "value": 8000
           },
@@ -3343,10 +3329,10 @@
                 "name": "backend",
                 "image": "[variables('sampleContainerImage')]",
                 "resources": {
-                  "cpu": "[json('0.5')]",
-                  "memory": "1.0Gi"
+                  "cpu": "[json('1.0')]",
+                  "memory": "2.0Gi"
                 },
-                "env": "[concat(createArray(createObject('name', 'AZURE_CLIENT_ID', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'AZURE_UAMI_CLIENT_ID', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'AZURE_TENANT_ID', 'value', subscription().tenantId), createObject('name', 'AZURE_ENVIRONMENT', 'value', 'production'), createObject('name', 'AZURE_AI_PROJECT_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.projectEndpoint.value, reference('aiProject').outputs.projectEndpoint.value)), createObject('name', 'AZURE_OPENAI_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.endpoint.value, reference('aiProject').outputs.endpoint.value)), createObject('name', 'AZURE_AI_SERVICES_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.endpoint.value, reference('aiProject').outputs.endpoint.value)), createObject('name', 'AZURE_OPENAI_API_VERSION', 'value', parameters('azureOpenAiApiVersion')), createObject('name', 'AZURE_AI_AGENT_API_VERSION', 'value', parameters('azureAiAgentApiVersion')), createObject('name', 'AZURE_OPENAI_GPT_DEPLOYMENT', 'value', parameters('gptModelName')), createObject('name', 'AZURE_OPENAI_EMBEDDING_DEPLOYMENT', 'value', parameters('embeddingModelName')), createObject('name', 'AZURE_DB_TYPE', 'value', parameters('databaseType')), createObject('name', 'AZURE_INDEX_STORE', 'value', variables('indexStoreValue')), createObject('name', 'AZURE_COSMOS_ENDPOINT', 'value', if(variables('isCosmos'), reference('cosmosDb').outputs.endpoint.value, '')), createObject('name', 'AZURE_AI_SEARCH_ENDPOINT', 'value', if(variables('isCosmos'), reference('aiSearch').outputs.endpoint.value, '')), createObject('name', 'AZURE_AI_SEARCH_INDEX', 'value', if(variables('isCosmos'), parameters('searchIndexName'), '')), createObject('name', 'AZURE_AI_SEARCH_KNOWLEDGE_BASE_NAME', 'value', parameters('searchKnowledgeBaseName')), createObject('name', 'AZURE_AI_SEARCH_KNOWLEDGE_SOURCE_NAME', 'value', parameters('searchKnowledgeSourceName')), createObject('name', 'AZURE_AI_SEARCH_KNOWLEDGE_BASE_API_VERSION', 'value', parameters('searchKnowledgeBaseApiVersion')), createObject('name', 'AZURE_AI_SEARCH_CONNECTION_NAME', 'value', if(variables('isCosmos'), reference('aiProjectSearchConnection').outputs.connectionName.value, '')), createObject('name', 'AZURE_POSTGRES_ENDPOINT', 'value', if(equals(parameters('databaseType'), 'postgresql'), format('postgresql://{0}:5432/cwyd?sslmode=require', reference('postgresServer').outputs.serverFqdn.value), '')), createObject('name', 'AZURE_POSTGRES_ADMIN_PRINCIPAL_NAME', 'value', if(not(variables('isCosmos')), reference('userAssignedIdentity').outputs.name.value, '')), createObject('name', 'AZURE_SPEECH_SERVICE_NAME', 'value', reference('speechService').outputs.name.value), createObject('name', 'AZURE_SPEECH_SERVICE_REGION', 'value', parameters('azureAiServiceLocation')), createObject('name', 'AZURE_SPEECH_ACCOUNT_RESOURCE_ID', 'value', reference('speechService').outputs.resourceId.value), createObject('name', 'AZURE_CONTENT_SAFETY_ENABLED', 'value', 'true'), createObject('name', 'AZURE_CONTENT_SAFETY_ENDPOINT', 'value', reference('contentSafety').outputs.endpoint.value), createObject('name', 'CWYD_ORCHESTRATOR_NAME', 'value', if(equals(parameters('databaseType'), 'postgresql'), 'langgraph', 'agent_framework')), createObject('name', 'AZURE_STORAGE_ACCOUNT_NAME', 'value', reference('storageAccount').outputs.name.value), createObject('name', 'AZURE_DOCUMENTS_CONTAINER', 'value', variables('documentsContainerName')), createObject('name', 'AZURE_DOC_PROCESSING_QUEUE', 'value', variables('docProcessingQueueName')), createObject('name', 'AZURE_INGESTION_TRIGGER', 'value', parameters('ingestionTrigger'))), if(parameters('enableMonitoring'), createArray(createObject('name', 'APPLICATIONINSIGHTS_CONNECTION_STRING', 'value', if(parameters('enableMonitoring'), reference('applicationInsights').outputs.connectionString.value, ''))), createArray()))]"
+                "env": "[concat(createArray(createObject('name', 'AZURE_CLIENT_ID', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'AZURE_UAMI_CLIENT_ID', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'AZURE_TENANT_ID', 'value', subscription().tenantId), createObject('name', 'AZURE_ENVIRONMENT', 'value', 'production'), createObject('name', 'AZURE_AI_PROJECT_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.projectEndpoint.value, reference('aiProject').outputs.projectEndpoint.value)), createObject('name', 'AZURE_OPENAI_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.endpoint.value, reference('aiProject').outputs.endpoint.value)), createObject('name', 'AZURE_AI_SERVICES_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.endpoint.value, reference('aiProject').outputs.endpoint.value)), createObject('name', 'AZURE_OPENAI_API_VERSION', 'value', parameters('azureOpenAiApiVersion')), createObject('name', 'AZURE_AI_AGENT_API_VERSION', 'value', parameters('azureAiAgentApiVersion')), createObject('name', 'AZURE_OPENAI_GPT_DEPLOYMENT', 'value', parameters('gptModelName')), createObject('name', 'AZURE_OPENAI_EMBEDDING_DEPLOYMENT', 'value', parameters('embeddingModelName')), createObject('name', 'AZURE_DB_TYPE', 'value', parameters('databaseType')), createObject('name', 'AZURE_INDEX_STORE', 'value', variables('indexStoreValue')), createObject('name', 'AZURE_COSMOS_ENDPOINT', 'value', if(variables('isCosmos'), reference('cosmosDb').outputs.endpoint.value, '')), createObject('name', 'AZURE_AI_SEARCH_ENDPOINT', 'value', if(variables('isCosmos'), reference('aiSearch').outputs.endpoint.value, '')), createObject('name', 'AZURE_AI_SEARCH_INDEX', 'value', if(variables('isCosmos'), parameters('searchIndexName'), '')), createObject('name', 'AZURE_AI_SEARCH_KNOWLEDGE_BASE_NAME', 'value', parameters('searchKnowledgeBaseName')), createObject('name', 'AZURE_AI_SEARCH_KNOWLEDGE_SOURCE_NAME', 'value', parameters('searchKnowledgeSourceName')), createObject('name', 'AZURE_AI_SEARCH_KNOWLEDGE_BASE_API_VERSION', 'value', parameters('searchKnowledgeBaseApiVersion')), createObject('name', 'AZURE_AI_SEARCH_CONNECTION_NAME', 'value', if(variables('isCosmos'), reference('aiProjectSearchConnection').outputs.connectionName.value, '')), createObject('name', 'AZURE_POSTGRES_ENDPOINT', 'value', if(equals(parameters('databaseType'), 'postgresql'), format('postgresql://{0}:5432/cwyd?sslmode=require', reference('postgresServer').outputs.serverFqdn.value), '')), createObject('name', 'AZURE_POSTGRES_ADMIN_PRINCIPAL_NAME', 'value', if(not(variables('isCosmos')), reference('userAssignedIdentity').outputs.name.value, '')), createObject('name', 'AZURE_SPEECH_SERVICE_NAME', 'value', reference('speechService').outputs.name.value), createObject('name', 'AZURE_SPEECH_SERVICE_REGION', 'value', parameters('azureAiServiceLocation')), createObject('name', 'AZURE_SPEECH_ACCOUNT_RESOURCE_ID', 'value', reference('speechService').outputs.resourceId.value), createObject('name', 'AZURE_CONTENT_SAFETY_ENABLED', 'value', 'true'), createObject('name', 'AZURE_CONTENT_SAFETY_ENDPOINT', 'value', reference('contentSafety').outputs.endpoint.value), createObject('name', 'CWYD_ORCHESTRATOR_NAME', 'value', if(equals(parameters('databaseType'), 'postgresql'), 'langgraph', 'agent_framework')), createObject('name', 'CWYD_WEB_SEARCH_ALLOWED_DOMAINS', 'value', parameters('webSearchAllowedDomains')), createObject('name', 'AZURE_STORAGE_ACCOUNT_NAME', 'value', reference('storageAccount').outputs.name.value), createObject('name', 'AZURE_DOCUMENTS_CONTAINER', 'value', variables('documentsContainerName')), createObject('name', 'AZURE_DOC_PROCESSING_QUEUE', 'value', variables('docProcessingQueueName')), createObject('name', 'AZURE_INGESTION_TRIGGER', 'value', parameters('ingestionTrigger'))), if(parameters('enableMonitoring'), createArray(createObject('name', 'AZURE_APP_INSIGHTS_CONNECTION_STRING', 'value', if(parameters('enableMonitoring'), reference('applicationInsights').outputs.connectionString.value, ''))), createArray()))]"
               }
             ]
           }
@@ -3358,8 +3344,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "2155495949859131071"
+              "version": "0.40.2.10011",
+              "templateHash": "16722280950683166495"
             }
           },
           "parameters": {
@@ -3645,7 +3631,7 @@
                   "cpu": "[json('0.5')]",
                   "memory": "1.0Gi"
                 },
-                "env": "[concat(createArray(createObject('name', 'VITE_BACKEND_URL', 'value', format('https://{0}', reference('backendContainerApp').outputs.fqdn.value)), createObject('name', 'BACKEND_API_URL', 'value', format('https://{0}', reference('backendContainerApp').outputs.fqdn.value))), if(parameters('enableMonitoring'), createArray(createObject('name', 'APPLICATIONINSIGHTS_CONNECTION_STRING', 'value', if(parameters('enableMonitoring'), reference('applicationInsights').outputs.connectionString.value, ''))), createArray()))]"
+                "env": "[concat(createArray(createObject('name', 'VITE_BACKEND_URL', 'value', format('https://{0}', reference('backendContainerApp').outputs.fqdn.value)), createObject('name', 'BACKEND_API_URL', 'value', format('https://{0}', reference('backendContainerApp').outputs.fqdn.value)), createObject('name', 'EASY_AUTH_ENABLED', 'value', if(parameters('enableEasyAuth'), 'true', 'false'))), if(parameters('enableMonitoring'), createArray(createObject('name', 'APPLICATIONINSIGHTS_CONNECTION_STRING', 'value', if(parameters('enableMonitoring'), reference('applicationInsights').outputs.connectionString.value, ''))), createArray()))]"
               }
             ]
           }
@@ -3657,8 +3643,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "2155495949859131071"
+              "version": "0.40.2.10011",
+              "templateHash": "16722280950683166495"
             }
           },
           "parameters": {
@@ -3921,6 +3907,9 @@
           "workloadProfileName": {
             "value": "Consumption"
           },
+          "ingressExternal": {
+            "value": false
+          },
           "ingressTargetPort": {
             "value": 80
           },
@@ -3936,10 +3925,10 @@
                 "name": "function",
                 "image": "[variables('sampleContainerImage')]",
                 "resources": {
-                  "cpu": "[json('0.5')]",
-                  "memory": "1.0Gi"
+                  "cpu": "[json('2.0')]",
+                  "memory": "4.0Gi"
                 },
-                "env": "[concat(createArray(createObject('name', 'AzureWebJobsStorage__accountName', 'value', reference('storageAccount').outputs.name.value), createObject('name', 'AzureWebJobsStorage__credential', 'value', 'managedidentity'), createObject('name', 'AzureWebJobsStorage__clientId', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'WEBSITES_ENABLE_APP_SERVICE_STORAGE', 'value', 'false'), createObject('name', 'FUNCTIONS_WORKER_RUNTIME', 'value', 'python'), createObject('name', 'FUNCTIONS_EXTENSION_VERSION', 'value', '~4'), createObject('name', 'AZURE_CLIENT_ID', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'AZURE_UAMI_CLIENT_ID', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'AZURE_TENANT_ID', 'value', subscription().tenantId), createObject('name', 'AZURE_ENVIRONMENT', 'value', 'production'), createObject('name', 'AZURE_AI_PROJECT_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.projectEndpoint.value, reference('aiProject').outputs.projectEndpoint.value)), createObject('name', 'AZURE_OPENAI_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.endpoint.value, reference('aiProject').outputs.endpoint.value)), createObject('name', 'AZURE_AI_SERVICES_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.endpoint.value, reference('aiProject').outputs.endpoint.value)), createObject('name', 'AZURE_OPENAI_API_VERSION', 'value', parameters('azureOpenAiApiVersion')), createObject('name', 'AZURE_OPENAI_EMBEDDING_DEPLOYMENT', 'value', parameters('embeddingModelName')), createObject('name', 'AZURE_DB_TYPE', 'value', parameters('databaseType')), createObject('name', 'AZURE_INDEX_STORE', 'value', variables('indexStoreValue')), createObject('name', 'AZURE_COSMOS_ENDPOINT', 'value', if(variables('isCosmos'), reference('cosmosDb').outputs.endpoint.value, '')), createObject('name', 'AZURE_AI_SEARCH_ENDPOINT', 'value', if(variables('isCosmos'), reference('aiSearch').outputs.endpoint.value, '')), createObject('name', 'AZURE_POSTGRES_ENDPOINT', 'value', if(equals(parameters('databaseType'), 'postgresql'), format('postgresql://{0}:5432/cwyd?sslmode=require', reference('postgresServer').outputs.serverFqdn.value), '')), createObject('name', 'AZURE_POSTGRES_ADMIN_PRINCIPAL_NAME', 'value', if(equals(parameters('databaseType'), 'postgresql'), reference('userAssignedIdentity').outputs.name.value, '')), createObject('name', 'AZURE_STORAGE_ACCOUNT_NAME', 'value', reference('storageAccount').outputs.name.value), createObject('name', 'AZURE_DOCUMENTS_CONTAINER', 'value', variables('documentsContainerName')), createObject('name', 'AZURE_DOC_PROCESSING_QUEUE', 'value', variables('docProcessingQueueName')), createObject('name', 'AZURE_INGESTION_TRIGGER', 'value', parameters('ingestionTrigger'))), if(parameters('enableMonitoring'), createArray(createObject('name', 'APPLICATIONINSIGHTS_CONNECTION_STRING', 'value', if(parameters('enableMonitoring'), reference('applicationInsights').outputs.connectionString.value, ''))), createArray()))]"
+                "env": "[concat(createArray(createObject('name', 'AzureWebJobsStorage__accountName', 'value', reference('storageAccount').outputs.name.value), createObject('name', 'AzureWebJobsStorage__credential', 'value', 'managedidentity'), createObject('name', 'AzureWebJobsStorage__clientId', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'WEBSITES_ENABLE_APP_SERVICE_STORAGE', 'value', 'false'), createObject('name', 'FUNCTIONS_WORKER_RUNTIME', 'value', 'python'), createObject('name', 'FUNCTIONS_EXTENSION_VERSION', 'value', '~4'), createObject('name', 'AzureWebJobsDisableHomepage', 'value', 'true'), createObject('name', 'AZURE_CLIENT_ID', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'AZURE_UAMI_CLIENT_ID', 'value', reference('userAssignedIdentity').outputs.clientId.value), createObject('name', 'AZURE_TENANT_ID', 'value', subscription().tenantId), createObject('name', 'AZURE_ENVIRONMENT', 'value', 'production'), createObject('name', 'AZURE_AI_PROJECT_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.projectEndpoint.value, reference('aiProject').outputs.projectEndpoint.value)), createObject('name', 'AZURE_OPENAI_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.endpoint.value, reference('aiProject').outputs.endpoint.value)), createObject('name', 'AZURE_AI_SERVICES_ENDPOINT', 'value', if(variables('useExistingAIProject'), reference('existingAIProject').outputs.endpoint.value, reference('aiProject').outputs.endpoint.value)), createObject('name', 'AZURE_OPENAI_API_VERSION', 'value', parameters('azureOpenAiApiVersion')), createObject('name', 'AZURE_OPENAI_EMBEDDING_DEPLOYMENT', 'value', parameters('embeddingModelName')), createObject('name', 'AZURE_DB_TYPE', 'value', parameters('databaseType')), createObject('name', 'AZURE_INDEX_STORE', 'value', variables('indexStoreValue')), createObject('name', 'AZURE_COSMOS_ENDPOINT', 'value', if(variables('isCosmos'), reference('cosmosDb').outputs.endpoint.value, '')), createObject('name', 'AZURE_AI_SEARCH_ENDPOINT', 'value', if(variables('isCosmos'), reference('aiSearch').outputs.endpoint.value, '')), createObject('name', 'AZURE_POSTGRES_ENDPOINT', 'value', if(equals(parameters('databaseType'), 'postgresql'), format('postgresql://{0}:5432/cwyd?sslmode=require', reference('postgresServer').outputs.serverFqdn.value), '')), createObject('name', 'AZURE_POSTGRES_ADMIN_PRINCIPAL_NAME', 'value', if(equals(parameters('databaseType'), 'postgresql'), reference('userAssignedIdentity').outputs.name.value, '')), createObject('name', 'AZURE_STORAGE_ACCOUNT_NAME', 'value', reference('storageAccount').outputs.name.value), createObject('name', 'AZURE_DOCUMENTS_CONTAINER', 'value', variables('documentsContainerName')), createObject('name', 'AZURE_DOC_PROCESSING_QUEUE', 'value', variables('docProcessingQueueName')), createObject('name', 'AZURE_INGESTION_TRIGGER', 'value', parameters('ingestionTrigger'))), if(parameters('enableMonitoring'), createArray(createObject('name', 'APPLICATIONINSIGHTS_CONNECTION_STRING', 'value', if(parameters('enableMonitoring'), reference('applicationInsights').outputs.connectionString.value, ''))), createArray()))]"
               }
             ]
           }
@@ -3951,8 +3940,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "2155495949859131071"
+              "version": "0.40.2.10011",
+              "templateHash": "16722280950683166495"
             }
           },
           "parameters": {
@@ -4208,8 +4197,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "12565496040172867825"
+              "version": "0.40.2.10011",
+              "templateHash": "9424452230045427740"
             }
           },
           "parameters": {
@@ -4369,8 +4358,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "3911977498022884442"
+              "version": "0.40.2.10011",
+              "templateHash": "3767623367182060799"
             }
           },
           "parameters": {
@@ -4658,8 +4647,8 @@
                   "metadata": {
                     "_generator": {
                       "name": "bicep",
-                      "version": "0.46.1.21595",
-                      "templateHash": "13837304634713780607"
+                      "version": "0.40.2.10011",
+                      "templateHash": "3044787463991585008"
                     }
                   },
                   "parameters": {
@@ -4782,8 +4771,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.46.1.21595",
-              "templateHash": "2842689537252704390"
+              "version": "0.40.2.10011",
+              "templateHash": "17432790239329781630"
             }
           },
           "parameters": {
@@ -4934,13 +4923,6 @@
         "description": "Primary chat model deployment name."
       },
       "value": "[parameters('gptModelName')]"
-    },
-    "AZURE_OPENAI_REASONING_DEPLOYMENT": {
-      "type": "string",
-      "metadata": {
-        "description": "Reasoning model deployment name."
-      },
-      "value": "[parameters('reasoningModelName')]"
     },
     "AZURE_OPENAI_EMBEDDING_DEPLOYMENT": {
       "type": "string",
@@ -5096,6 +5078,13 @@
       },
       "value": "[format('https://{0}', reference('backendContainerApp').outputs.fqdn.value)]"
     },
+    "AZURE_BACKEND_APP_NAME": {
+      "type": "string",
+      "metadata": {
+        "description": "Backend Container App name."
+      },
+      "value": "[reference('backendContainerApp').outputs.name.value]"
+    },
     "AZURE_FRONTEND_URL": {
       "type": "string",
       "metadata": {
@@ -5103,10 +5092,17 @@
       },
       "value": "[format('https://{0}', reference('frontendContainerApp').outputs.fqdn.value)]"
     },
+    "AZURE_FRONTEND_APP_NAME": {
+      "type": "string",
+      "metadata": {
+        "description": "Frontend Container App name; consumed by the postprovision Easy Auth hook."
+      },
+      "value": "[reference('frontendContainerApp').outputs.name.value]"
+    },
     "AZURE_FUNCTION_APP_URL": {
       "type": "string",
       "metadata": {
-        "description": "Function Container App URL."
+        "description": "Function Container App internal URL; reachable only from apps in the same Container Apps environment."
       },
       "value": "[format('https://{0}', reference('functionContainerApp').outputs.fqdn.value)]"
     },
@@ -5130,6 +5126,10 @@
         "description": "Container Registry resource name."
       },
       "value": "[reference('containerRegistry').outputs.name.value]"
+    },
+    "AZURE_CONTAINER_APPS_ENVIRONMENT_ID": {
+      "type": "string",
+      "value": "[reference('containerAppsEnv').outputs.resourceId.value]"
     },
     "AZURE_APP_INSIGHTS_CONNECTION_STRING": {
       "type": "string",

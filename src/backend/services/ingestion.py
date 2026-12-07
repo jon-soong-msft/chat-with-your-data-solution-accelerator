@@ -3,24 +3,23 @@
 The helpers in this module are the per-request seams the
 ``POST /api/admin/documents/*`` routes call into. They resolve
 collaborators from the existing provider registries (Hard Rule #4)
-and delegate the actual fetch / parse / embed / push work to the
-Functions-tier handlers so the two ingestion entry points (HTTP
-admin route vs. HTTP Functions trigger) share one orchestration
-pipeline.
+and reuse the Functions-tier ingestion code in-process (URL fetch,
+batch fan-out, queue envelope) so admin ingestion and the
+queue-triggered ingestion worker share one pipeline. The Function app
+serves no HTTP routes; these admin routes are the HTTP entry points to
+ingestion.
 
 Cross-package import note: the backend container's Dockerfile copies
-``src`` whole, so ``functions.add_url.handler.add_url_handler`` is
-importable here at runtime. That import is deliberate -- the
-add-URL orchestration (fetch -> parse -> embed -> push) is identical
-across both entry points; duplicating it would force the two paths
-to drift.
+``src`` whole, so ``functions.*`` modules such as
+:func:`functions.add_url.url_fetcher.fetch_url` and
+:func:`functions.batch_start.handler.batch_start_handler` are
+importable here at runtime. That import is deliberate -- duplicating
+the ingestion code in the backend would force the two tiers to drift.
 
 Per-request resource ownership: the lifespan-cached credential +
 search provider on ``app.state`` are reused (no fresh
-``DefaultAzureCredential`` per request); the embedder is built per
-request and closed in a ``finally`` block since its async client
-state is request-scoped, mirroring the discipline in
-:mod:`functions.add_url.blueprint`.
+``DefaultAzureCredential`` per request); storage clients are opened
+per request and closed by their ``async with`` blocks.
 """
 
 import logging
@@ -32,10 +31,13 @@ from uuid import uuid4
 
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import AzureError
+from azure.storage.blob import BlobProperties
+from azure.storage.blob.aio import ContainerClient
 
 from backend.core.paths import parser_key_for_path
 from backend.core.settings import AppSettings, IngestionTrigger
 from backend.models.admin import (
+    DocumentIngestionStatus,
     IngestUrlRequest,
     IngestUrlResponse,
     ReprocessResponse,
@@ -46,6 +48,7 @@ from functions.batch_start.handler import batch_start_handler
 from functions.batch_start.models import BatchStartRequest
 from functions.batch_start.queue_writer import enqueue_push_message
 from functions.core.contracts import BatchPushQueueMessage
+from functions.core.ingestion_status import parse_status_metadata, queued_status
 from functions.core.parsers import registry as ingestion_parsers_registry
 from functions.core.storage_clients import storage_clients
 from functions.core.storage_endpoints import resolve_storage_endpoints
@@ -53,9 +56,10 @@ from functions.core.storage_endpoints import resolve_storage_endpoints
 logger = logging.getLogger(__name__)
 
 # Hard upload cap surfaced to the route layer so the 413 boundary +
-# the service helper agree on one number. Matches v1's admin upload
-# limit; tuned alongside the Functions host's request-size ceiling.
-MAX_UPLOAD_SIZE_BYTES = 50 * 1024 * 1024
+# the service helper agree on one number. Held below Document
+# Intelligence's 500 MB per-document ceiling, and paired with the
+# ingestion tier's container memory (the file is buffered whole).
+MAX_UPLOAD_SIZE_BYTES = 200 * 1024 * 1024
 
 # Ext-less URLs (and any whose path extension is not a registered parser
 # key) are web pages, so they're stored with the HTML parser's extension
@@ -260,7 +264,8 @@ async def upload_document(
     1. Upload the bytes to the configured documents container
        (overwrite=True so re-uploading the same filename replaces
        the prior blob -- matches v1's admin upload behavior and the
-       FE's per-file retry UX).
+       FE's per-file retry UX), stamped ``queued`` in its ingestion
+       status metadata (:mod:`functions.core.ingestion_status`).
     2. Enqueue a single :class:`BatchPushQueueMessage` carrying
        ``(container_name, filename, ingestion_job_id)`` so the
        existing ``batch_push`` queue consumer runs the same
@@ -303,7 +308,12 @@ async def upload_document(
     ) as (container_client, queue_client):
         try:
             await container_client.upload_blob(
-                name=filename, data=content, overwrite=True
+                name=filename,
+                data=content,
+                overwrite=True,
+                metadata=queued_status(ingestion_job_id).model_dump(
+                    mode="json", by_alias=True, exclude_none=True
+                ),
             )
         except AzureError:
             logger.exception(
@@ -354,11 +364,9 @@ async def reprocess_all(
     """Fan every blob in the documents container out to the push queue.
 
     Delegates to :func:`functions.batch_start.handler.batch_start_handler`
-    -- the same orchestration used by the Functions ``POST /api/batch_start``
-    HTTP trigger -- so a reprocess driven from the admin UI lands in
-    the same shape as one driven from the Functions tier. The two
-    entry points share one orchestration pipeline; duplicating the
-    fan-out logic here would force the two paths to drift.
+    in-process, so a reprocess lands in the same queue-message shape as
+    any other fan-out; duplicating the fan-out logic here would force
+    the two tiers to drift.
 
     The handler already wraps its SDK boundaries (listing blobs,
     enqueueing envelopes) and returns the list of envelopes it wrote
@@ -405,3 +413,67 @@ __all__ = [
     "reprocess_all",
     "upload_document",
 ]
+
+
+def _to_ingestion_status(blob: BlobProperties) -> DocumentIngestionStatus:
+    """Project one listed blob (with metadata) onto the status row."""
+    record = parse_status_metadata(blob.metadata)
+    last_modified = blob.last_modified
+    return DocumentIngestionStatus(
+        filename=blob.name,
+        size_bytes=blob.size,
+        last_modified=last_modified.isoformat() if last_modified else None,
+        stage=record.stage if record else None,
+        ingestion_job_id=record.ingestion_job_id if record else None,
+        updated_at=record.updated_at if record else None,
+        chunk_count=record.chunk_count if record else None,
+        attempt=record.attempt if record else None,
+        max_attempts=record.max_attempts if record else None,
+        failed_stage=record.failed_stage if record else None,
+        error=record.error if record else None,
+    )
+
+
+async def list_ingestion_status(
+    *,
+    settings: AppSettings,
+    credential: AsyncTokenCredential,
+) -> list[DocumentIngestionStatus]:
+    """Report where every document in the documents container is in ingestion.
+
+    Lists the container with blob metadata and decodes each blob's
+    progress stamp (written by the admin upload and the ``batch_push``
+    worker; see :mod:`functions.core.ingestion_status`). Blobs the
+    pipeline never stamped come back with ``stage=None``.
+
+    Newest activity first: rows sort by their last progress stamp,
+    falling back to the blob's last-modified time. A ``ContainerClient``
+    is built directly (as in :mod:`backend.services.files`) so status
+    reads do not depend on the ingestion queue configuration.
+    """
+    blob_endpoint, _ = resolve_storage_endpoints(settings.storage)
+    container_name = settings.storage.documents_container
+    async with ContainerClient(
+        account_url=blob_endpoint,
+        container_name=container_name,
+        credential=credential,
+    ) as container_client:
+        try:
+            statuses = [
+                _to_ingestion_status(blob)
+                async for blob in container_client.list_blobs(include=["metadata"])
+            ]
+        except AzureError:
+            logger.exception(
+                "blob list_blobs failed",
+                extra={
+                    "operation": "list_ingestion_status",
+                    "container": container_name,
+                },
+            )
+            raise
+    statuses.sort(
+        key=lambda status: status.updated_at or status.last_modified or "",
+        reverse=True,
+    )
+    return statuses

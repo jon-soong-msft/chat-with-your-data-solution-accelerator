@@ -3,13 +3,17 @@
 Covers the read-only ``GET /api/admin/status`` endpoint, the
 ``GET /api/admin/config`` runtime-toggle subset, the
 ``PATCH /api/admin/config`` merge-patch endpoint, and the document
-write routes. Every admin route resolves the caller through
-``get_user_id`` / ``UserIdDep``, which returns the caller's GUID from
-the ``x-ms-client-principal-id`` header or the anonymous default GUID;
-there is no role gate, so the fixture pins ``get_user_id`` to a fixed
-caller GUID for the audit-trail assertions.
+write routes. Every admin route sits behind the router-level
+``require_admin`` gate (unit-tested in ``test_dependencies.py``); the
+fixture opens that gate so route tests stay independent of the
+environment, and ``test_admin_router_enforces_admin_role_in_production``
+checks the router wiring end to end. Routes resolve the caller through
+``get_user_id`` / ``UserIdDep``, so the fixture also pins ``get_user_id``
+to a fixed caller GUID for the audit-trail assertions.
 """
 
+import base64
+import json
 import logging
 from datetime import datetime
 from enum import StrEnum
@@ -36,7 +40,12 @@ from backend.core.agents.presets import (
     body_for,
 )
 from backend.core.providers.search.base import SourceListing
-from backend.core.types import AdminAuditEntry, RuntimeConfig
+from backend.core.types import (
+    AdminAuditAction,
+    AdminAuditEntry,
+    AdminAuditRecord,
+    RuntimeConfig,
+)
 from backend.dependencies import (
     get_agents_provider,
     get_app_settings,
@@ -44,10 +53,12 @@ from backend.dependencies import (
     get_database_client,
     get_search_provider,
     get_user_id,
+    require_admin,
 )
 from backend.models.admin import (
     AdminConfig,
     ConfigSource,
+    DocumentIngestionStatus,
     EffectiveAdminConfig,
     IngestUrlResponse,
     PROMPT_FIELDS,
@@ -56,6 +67,7 @@ from backend.models.admin import (
     WRITABLE_FIELDS,
 )
 from backend.routers.admin import router as admin_router
+from functions.core.ingestion_status import IngestionStage
 
 # Fixed caller GUID pinned by the admin_app_factory fixture's
 # get_user_id override so the audit-trail tests can assert on
@@ -79,11 +91,12 @@ def _settings(
     index_store: str = "AzureSearch",
     project_endpoint: str = "https://my-foundry.cognitiveservices.azure.com/projects/proj1",
     services_endpoint: str = "https://my-foundry.cognitiveservices.azure.com",
-    gpt_deployment: str = "gpt-5.1",
+    gpt_deployment: str = "gpt-5.6-sol",
     embedding_deployment: str = "text-embedding-3-large",
     search_endpoint: str = "https://srch.search.windows.net",
     app_insights_conn: str = "",
     cors_origins: list[str] | None = None,
+    web_search_allowed_domains: list[str] | None = None,
     # Runtime-toggle fields (surfaced by GET /api/admin/config).
     openai_temperature: float = 0.0,
     openai_max_tokens: int = 1000,
@@ -130,6 +143,7 @@ def _settings(
         content_safety=NS(enabled=content_safety_enabled),
         identity=NS(tenant_id=tenant_id, uami_client_id=uami_client_id),
         network=NS(cors_origins=cors_origins or []),
+        web_search=NS(allowed_domains=web_search_allowed_domains or []),
     )
 
 
@@ -187,6 +201,9 @@ def admin_app_factory():
         app = FastAPI()
         app.include_router(admin_router)
         app.dependency_overrides[get_app_settings] = lambda: settings
+        # Open the Admin role gate; the production gate is covered by
+        # test_admin_router_enforces_admin_role_in_production.
+        app.dependency_overrides[require_admin] = lambda: None
         # Pin get_user_id so route tests receive a fixed caller GUID
         # without forging the x-ms-client-principal-id header.
         app.dependency_overrides[get_user_id] = lambda: _FIXED_USER_ID
@@ -200,8 +217,10 @@ def admin_app_factory():
         # `agents=` to override the default and capture call counts.
         agents_provider = agents if agents is not None else _passing_agents_provider()
         app.dependency_overrides[get_agents_provider] = lambda: agents_provider
-        if db is not None:
-            app.dependency_overrides[get_database_client] = lambda: db
+        # Every mutating route writes an admin audit row, so default to a
+        # fake database client; tests that assert on the audit pass `db=`.
+        database = db if db is not None else _fake_db()
+        app.dependency_overrides[get_database_client] = lambda: database
         if search is not None:
             app.dependency_overrides[get_search_provider] = lambda: search
         return app
@@ -213,6 +232,36 @@ def _client(app: FastAPI) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     )
+
+
+# ---------------------------------------------------------------------------
+# Admin role gate -- router wiring (gate logic: test_dependencies.py)
+# ---------------------------------------------------------------------------
+
+
+def _principal_with_roles(*roles: str) -> str:
+    claims = [{"typ": "roles", "val": role} for role in roles]
+    return base64.b64encode(json.dumps({"claims": claims}).encode()).decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers, expected_status",
+    [
+        ({}, 401),
+        ({"x-ms-client-principal": _principal_with_roles("Reader")}, 403),
+        ({"x-ms-client-principal": _principal_with_roles("Admin")}, 200),
+    ],
+    ids=["not-signed-in", "no-admin-role", "admin"],
+)
+async def test_admin_router_enforces_admin_role_in_production(
+    admin_app_factory, headers: dict[str, str], expected_status: int
+) -> None:
+    app = admin_app_factory(_settings(environment="production"))
+    del app.dependency_overrides[require_admin]
+    async with _client(app) as ac:
+        resp = await ac.get("/api/admin/status", headers=headers)
+    assert resp.status_code == expected_status
 
 
 # ---------------------------------------------------------------------------
@@ -231,6 +280,7 @@ _EXPECTED_STATUS_KEYS = {
     "search_enabled",
     "app_insights_enabled",
     "cors_origins",
+    "web_search_allowed_domains",
     "version",
 }
 
@@ -369,7 +419,7 @@ async def test_status_uses_env_orchestrator_when_no_override(
 async def test_status_returns_cors_and_deployments(admin_app_factory) -> None:
     app = admin_app_factory(
         _settings(
-            gpt_deployment="gpt-5.1",
+            gpt_deployment="gpt-5.6-sol",
             embedding_deployment="text-embedding-3-large",
             cors_origins=["http://localhost:3000", "https://prod.example.com"],
         )
@@ -377,12 +427,35 @@ async def test_status_returns_cors_and_deployments(admin_app_factory) -> None:
     async with _client(app) as ac:
         resp = await ac.get("/api/admin/status")
     body = resp.json()
-    assert body["gpt_deployment"] == "gpt-5.1"
+    assert body["gpt_deployment"] == "gpt-5.6-sol"
     assert body["embedding_deployment"] == "text-embedding-3-large"
     assert body["cors_origins"] == [
         "http://localhost:3000",
         "https://prod.example.com",
     ]
+
+
+@pytest.mark.asyncio
+async def test_status_returns_web_search_allowed_domains(admin_app_factory) -> None:
+    app = admin_app_factory(
+        _settings(web_search_allowed_domains=["learn.microsoft.com", "example.org"])
+    )
+    async with _client(app) as ac:
+        resp = await ac.get("/api/admin/status")
+    assert resp.json()["web_search_allowed_domains"] == [
+        "learn.microsoft.com",
+        "example.org",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_status_web_search_domains_empty_when_disabled(
+    admin_app_factory,
+) -> None:
+    app = admin_app_factory(_settings())
+    async with _client(app) as ac:
+        resp = await ac.get("/api/admin/status")
+    assert resp.json()["web_search_allowed_domains"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -618,16 +691,24 @@ async def test_config_does_not_leak_sensitive_settings(
 # ---------------------------------------------------------------------------
 
 
-def _fake_db(*, current: Any = None, upsert: Any = None, audit: Any = None) -> Any:
+def _fake_db(
+    *,
+    current: Any = None,
+    upsert: Any = None,
+    audit: Any = None,
+    records: Any = None,
+) -> Any:
     """Build a minimal fake `BaseDatabaseClient` exposing the
-    runtime-config + audit methods the PATCH route consumes.
+    runtime-config + audit methods the admin routes consume.
     `current` is the value `get_runtime_config` returns; `upsert`
     and `audit` let a test pin a custom AsyncMock to capture / fail
-    the call for assertion."""
+    the call for assertion; `records` is what `list_admin_audit`
+    returns."""
     db = NS()
     db.get_runtime_config = AsyncMock(return_value=current)
     db.upsert_runtime_config = upsert or AsyncMock(return_value=None)
     db.write_admin_audit = audit or AsyncMock(return_value=None)
+    db.list_admin_audit = AsyncMock(return_value=records or [])
     return db
 
 
@@ -1994,8 +2075,61 @@ async def test_ingest_url_returns_503_when_storage_unconfigured(
 
 
 # ---------------------------------------------------------------------------
-# POST /api/admin/documents -- multipart file upload
+# GET /api/admin/documents/status -- ingestion progress
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ingestion_status_returns_200_with_documents(
+    admin_app_factory,
+    monkeypatch,
+) -> None:
+    """Route wraps the service rows in the typed envelope with a total."""
+    captured: dict[str, Any] = {}
+
+    async def fake_list(**kwargs):  # type: ignore[no-untyped-def]
+        captured["kwargs"] = kwargs
+        return [
+            DocumentIngestionStatus(
+                filename="report.pdf",
+                size_bytes=10,
+                stage=IngestionStage.EMBEDDING,
+                chunk_count=6,
+                attempt=1,
+                max_attempts=5,
+            ),
+            DocumentIngestionStatus(filename="legacy.txt"),
+        ]
+
+    monkeypatch.setattr(_admin_module, "list_ingestion_status", fake_list)
+    app = admin_app_factory(_settings_with_storage())
+    async with _client(app) as ac:
+        resp = await ac.get("/api/admin/documents/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 2
+    first, second = body["documents"]
+    assert first["filename"] == "report.pdf"
+    assert first["stage"] == "embedding"
+    assert first["chunk_count"] == 6
+    assert second["stage"] is None
+    assert "credential" in captured["kwargs"]
+    assert "settings" in captured["kwargs"]
+
+
+@pytest.mark.asyncio
+async def test_ingestion_status_returns_503_when_storage_unconfigured(
+    admin_app_factory,
+    monkeypatch,
+) -> None:
+    sentinel = AsyncMock()
+    monkeypatch.setattr(_admin_module, "list_ingestion_status", sentinel)
+    app = admin_app_factory(_settings_with_storage(documents_container=""))
+    async with _client(app) as ac:
+        resp = await ac.get("/api/admin/documents/status")
+    assert resp.status_code == 503
+    assert "not configured" in resp.json()["detail"].lower()
+    sentinel.assert_not_called()
 
 
 def _settings_with_storage(
@@ -2606,3 +2740,264 @@ async def test_patch_config_skips_rai_for_non_prompt_field(
     assert resp.status_code == 200
     assert rai_called is False
     db.upsert_runtime_config.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# Admin audit trail -- every successful admin action appends an audit row
+# naming the caller (object id + Easy Auth sign-in name); a rejected
+# action appends none, and a failed audit write never fails the action.
+# ---------------------------------------------------------------------------
+
+_ADMIN_NAME = "admin@contoso.example"
+_NAME_HEADER = {"x-ms-client-principal-name": _ADMIN_NAME}
+
+
+@pytest.mark.asyncio
+async def test_patch_config_audit_records_actor_name(admin_app_factory) -> None:
+    db = _fake_db()
+    app = admin_app_factory(_settings(), db=db)
+    async with _client(app) as ac:
+        resp = await ac.patch(
+            "/api/admin/config",
+            json={"openai_temperature": 0.7},
+            headers=_NAME_HEADER,
+        )
+    assert resp.status_code == 200
+    entry = db.write_admin_audit.await_args.args[0]
+    assert entry.action is AdminAuditAction.PATCH_CONFIG
+    assert entry.actor == _FIXED_USER_ID
+    assert entry.actor_name == _ADMIN_NAME
+
+
+@pytest.mark.asyncio
+async def test_delete_document_writes_admin_audit_row(
+    admin_app_factory, monkeypatch
+) -> None:
+    search = AsyncMock()
+    search.delete_by_source = AsyncMock(return_value=2)
+    monkeypatch.setattr(_admin_module, "delete_document", AsyncMock(return_value=True))
+    db = _fake_db()
+    app = admin_app_factory(_settings_with_storage(), db=db, search=search)
+    async with _client(app) as ac:
+        resp = await ac.delete("/api/admin/documents/report.pdf", headers=_NAME_HEADER)
+    assert resp.status_code == 200
+    db.write_admin_audit.assert_awaited_once()
+    entry = db.write_admin_audit.await_args.args[0]
+    assert entry.action is AdminAuditAction.DELETE_DOCUMENT
+    assert entry.actor == _FIXED_USER_ID
+    assert entry.actor_name == _ADMIN_NAME
+    assert entry.target == "report.pdf"
+    assert entry.metadata == {"deleted": 2, "blob_deleted": True}
+    assert entry.before is None
+    assert entry.after is None
+
+
+@pytest.mark.asyncio
+async def test_delete_document_not_found_is_not_audited(
+    admin_app_factory, monkeypatch
+) -> None:
+    search = AsyncMock()
+    search.delete_by_source = AsyncMock(return_value=0)
+    monkeypatch.setattr(_admin_module, "delete_document", AsyncMock(return_value=False))
+    db = _fake_db()
+    app = admin_app_factory(_settings_with_storage(), db=db, search=search)
+    async with _client(app) as ac:
+        resp = await ac.delete("/api/admin/documents/missing.pdf")
+    assert resp.status_code == 404
+    db.write_admin_audit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ingest_url_writes_admin_audit_row(
+    admin_app_factory, monkeypatch
+) -> None:
+    receipt = IngestUrlResponse(
+        url="https://example.com/a.pdf",
+        filename="example.com_a.pdf",
+        blob_path="docs/example.com_a.pdf",
+        ingestion_job_id="job-1",
+        queued=True,
+    )
+    monkeypatch.setattr(_admin_module, "ingest_url", AsyncMock(return_value=receipt))
+    db = _fake_db()
+    app = admin_app_factory(_settings_with_storage(), db=db)
+    async with _client(app) as ac:
+        resp = await ac.post(
+            "/api/admin/documents/url",
+            json={"url": "https://example.com/a.pdf"},
+            headers=_NAME_HEADER,
+        )
+    assert resp.status_code == 200
+    entry = db.write_admin_audit.await_args.args[0]
+    assert entry.action is AdminAuditAction.INGEST_URL
+    assert entry.actor_name == _ADMIN_NAME
+    assert entry.target == "https://example.com/a.pdf"
+    assert entry.metadata == receipt.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+async def test_upload_document_writes_admin_audit_row(
+    admin_app_factory, monkeypatch
+) -> None:
+    receipt = UploadResponse(
+        filename="report.pdf",
+        blob_path="docs/report.pdf",
+        ingestion_job_id="job-up-1",
+        queued=True,
+    )
+    monkeypatch.setattr(
+        _admin_module, "upload_document", AsyncMock(return_value=receipt)
+    )
+    db = _fake_db()
+    app = admin_app_factory(_settings_with_storage(), db=db)
+    async with _client(app) as ac:
+        resp = await ac.post(
+            "/api/admin/documents",
+            files={"file": ("report.pdf", b"hello world", "application/pdf")},
+            headers=_NAME_HEADER,
+        )
+    assert resp.status_code == 200
+    entry = db.write_admin_audit.await_args.args[0]
+    assert entry.action is AdminAuditAction.UPLOAD_DOCUMENT
+    assert entry.target == "report.pdf"
+    assert entry.metadata == {**receipt.model_dump(mode="json"), "size_bytes": 11}
+
+
+@pytest.mark.asyncio
+async def test_upload_document_rejected_is_not_audited(
+    admin_app_factory, monkeypatch
+) -> None:
+    sentinel = AsyncMock()
+    monkeypatch.setattr(_admin_module, "upload_document", sentinel)
+    db = _fake_db()
+    app = admin_app_factory(_settings_with_storage(), db=db)
+    async with _client(app) as ac:
+        resp = await ac.post(
+            "/api/admin/documents",
+            files={"file": ("virus.exe", b"x", "application/octet-stream")},
+        )
+    assert resp.status_code == 415
+    sentinel.assert_not_called()
+    db.write_admin_audit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reprocess_all_writes_admin_audit_row(
+    admin_app_factory, monkeypatch
+) -> None:
+    receipt = ReprocessResponse(ingestion_job_id="job-rp-99", enqueued_count=7)
+    monkeypatch.setattr(_admin_module, "reprocess_all", AsyncMock(return_value=receipt))
+    db = _fake_db()
+    app = admin_app_factory(_settings_with_storage(), db=db)
+    async with _client(app) as ac:
+        resp = await ac.post("/api/admin/documents/reprocess", headers=_NAME_HEADER)
+    assert resp.status_code == 200
+    entry = db.write_admin_audit.await_args.args[0]
+    assert entry.action is AdminAuditAction.REPROCESS_DOCUMENTS
+    assert entry.target == ""
+    assert entry.metadata == {"ingestion_job_id": "job-rp-99", "enqueued_count": 7}
+
+
+@pytest.mark.asyncio
+async def test_document_action_audit_failure_does_not_fail_request(
+    admin_app_factory, monkeypatch, caplog
+) -> None:
+    receipt = ReprocessResponse(ingestion_job_id="job-rp-1", enqueued_count=1)
+    monkeypatch.setattr(_admin_module, "reprocess_all", AsyncMock(return_value=receipt))
+    db = _fake_db(audit=AsyncMock(side_effect=RuntimeError("audit store down")))
+    app = admin_app_factory(_settings_with_storage(), db=db)
+    with caplog.at_level(logging.ERROR, logger="backend.services.admin"):
+        async with _client(app) as ac:
+            resp = await ac.post("/api/admin/documents/reprocess")
+    assert resp.status_code == 200
+    assert resp.json()["enqueued_count"] == 1
+    failure = next(
+        rec
+        for rec in caplog.records
+        if getattr(rec, "operation", None) == "write_admin_audit"
+    )
+    assert getattr(failure, "action", None) == AdminAuditAction.REPROCESS_DOCUMENTS
+
+
+# ---------------------------------------------------------------------------
+# GET /api/admin/activity -- the admin activity log
+# ---------------------------------------------------------------------------
+
+
+def _audit_record(**overrides: Any) -> AdminAuditRecord:
+    fields: dict[str, Any] = {
+        "id": "row-1",
+        "created_at": "2026-11-16T09:30:00+00:00",
+        "actor": _FIXED_USER_ID,
+        "actor_name": _ADMIN_NAME,
+        "action": AdminAuditAction.DELETE_DOCUMENT,
+        "target": "report.pdf",
+        "metadata": {"deleted": 3, "blob_deleted": True},
+    }
+    fields.update(overrides)
+    return AdminAuditRecord(**fields)
+
+
+@pytest.mark.asyncio
+async def test_activity_lists_audit_rows_newest_first(admin_app_factory) -> None:
+    """Rows come back in storage order (newest first). A document action
+    passes its receipt through; a configuration change is reduced to the
+    fields it changed -- never the server-set `updated_by` bookkeeping."""
+    newer = _audit_record(id="row-2", created_at="2026-11-16T10:00:00+00:00")
+    older = _audit_record(
+        id="row-1",
+        action=AdminAuditAction.PATCH_CONFIG,
+        target="",
+        metadata={},
+        before=RuntimeConfig(openai_temperature=0.5),
+        after=RuntimeConfig(openai_temperature=0.9, updated_by=_FIXED_USER_ID),
+    )
+    db = _fake_db(records=[newer, older])
+    app = admin_app_factory(_settings(), db=db)
+    async with _client(app) as ac:
+        resp = await ac.get("/api/admin/activity")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 2
+    delete_entry, patch_entry = body["entries"]
+    assert delete_entry == {
+        "id": "row-2",
+        "created_at": "2026-11-16T10:00:00+00:00",
+        "actor": _FIXED_USER_ID,
+        "actor_name": _ADMIN_NAME,
+        "action": "delete_document",
+        "target": "report.pdf",
+        "changes": [],
+        "metadata": {"deleted": 3, "blob_deleted": True},
+    }
+    assert patch_entry["id"] == "row-1"
+    assert patch_entry["action"] == "patch_config"
+    assert patch_entry["changes"] == [
+        {"field": "openai_temperature", "before": 0.5, "after": 0.9}
+    ]
+    assert patch_entry["metadata"] == {}
+    db.list_admin_audit.assert_awaited_once_with(100)
+
+
+@pytest.mark.asyncio
+async def test_activity_forwards_limit(admin_app_factory) -> None:
+    db = _fake_db()
+    app = admin_app_factory(_settings(), db=db)
+    async with _client(app) as ac:
+        resp = await ac.get("/api/admin/activity", params={"limit": 25})
+    assert resp.status_code == 200
+    assert resp.json() == {"entries": [], "total": 0}
+    db.list_admin_audit.assert_awaited_once_with(25)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0, 501])
+async def test_activity_rejects_out_of_range_limit(
+    admin_app_factory, limit: int
+) -> None:
+    db = _fake_db()
+    app = admin_app_factory(_settings(), db=db)
+    async with _client(app) as ac:
+        resp = await ac.get("/api/admin/activity", params={"limit": limit})
+    assert resp.status_code == 422
+    db.list_admin_audit.assert_not_awaited()

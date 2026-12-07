@@ -7,7 +7,7 @@ import {
   initialChatState,
   useChat,
 } from "@/pages/chat/ChatContext";
-import type { ChatMessage, ChatState, Citation } from "@/models/chat";
+import type { ChatMessage, ChatState, Citation, ToolCall } from "@/models/chat";
 
 const userMsg: ChatMessage = { id: "1", role: "user", content: "hello" };
 const botMsg: ChatMessage = { id: "2", role: "assistant", content: "hi" };
@@ -40,6 +40,7 @@ describe("chatReducer", () => {
   it("clears messages on 'reset'", () => {
     const populated: ChatState = {
       messages: [userMsg, botMsg],
+      pendingPrompt: "queued",
       conversationId: "conv-1",
       focusedCitationId: null,
       activeCitation: null,
@@ -56,6 +57,19 @@ describe("chatReducer", () => {
     });
     expect(initialChatState.messages).toEqual([]);
     expect(next.messages).not.toBe(initialChatState.messages);
+  });
+
+  it("queues a prompt on 'submit_prompt' and clears it on 'consume_prompt'", () => {
+    const queued = chatReducer(initialChatState, {
+      type: ChatActionType.SubmitPrompt,
+      prompt: "Define annual leave",
+    });
+    expect(queued.pendingPrompt).toBe("Define annual leave");
+    const consumed = chatReducer(queued, { type: ChatActionType.ConsumePrompt });
+    expect(consumed.pendingPrompt).toBeNull();
+    expect(
+      chatReducer(consumed, { type: ChatActionType.ConsumePrompt }),
+    ).toBe(consumed);
   });
 });
 
@@ -189,6 +203,47 @@ describe("chatReducer streaming actions", () => {
     expect(next.messages[0]!.streaming).toBe(false);
   });
 
+  it("'set_error' keeps the error frame's code when one is given", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const next = chatReducer(seeded, {
+      type: ChatActionType.SetError,
+      id: "s1",
+      error: "Input was blocked by the content safety guard.",
+      code: "content_safety",
+    });
+    expect(next.messages[0]!.errorCode).toBe("content_safety");
+  });
+
+  it("'set_error' leaves errorCode absent when no code is given", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const next = chatReducer(seeded, {
+      type: ChatActionType.SetError,
+      id: "s1",
+      error: "boom",
+    });
+    expect("errorCode" in next.messages[0]!).toBe(false);
+  });
+
+  it("'mark_grounding_rejected' flags only the matching message", () => {
+    const seeded = chatReducer(
+      chatReducer(initialChatState, { type: ChatActionType.Add, message: streamingBot }),
+      { type: ChatActionType.Add, message: { ...streamingBot, id: "s2" } },
+    );
+    const next = chatReducer(seeded, {
+      type: ChatActionType.MarkGroundingRejected,
+      id: "s2",
+    });
+    expect(next.messages[0]!.groundingRejected).toBeUndefined();
+    expect(next.messages[1]!.groundingRejected).toBe(true);
+    expect(next.messages[1]!.streaming).toBe(true);
+  });
+
   it("does not mutate previous state on streaming actions", () => {
     const seeded = chatReducer(initialChatState, {
       type: ChatActionType.Add,
@@ -312,6 +367,168 @@ describe("chatReducer 'append_citation'", () => {
     expect(next.messages[0]!.streaming).toBe(true);
     expect(next.messages[0]!.content).toBe("");
     expect(next.messages[0]!.reasoning).toEqual([]);
+  });
+});
+
+describe("chatReducer 'append_tool_call'", () => {
+  const tc1: ToolCall = {
+    id: "call-1",
+    name: "web_search",
+    arguments: '{"q":"benefits"}',
+    elapsedMs: 450,
+    stepMs: 450,
+  };
+  const tc2: ToolCall = {
+    id: "call-2",
+    name: "search_knowledge_base",
+    arguments: "",
+    elapsedMs: 900,
+    stepMs: 450,
+  };
+
+  it("appends a tool call onto the matching assistant message", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const next = chatReducer(seeded, {
+      type: ChatActionType.AppendToolCall,
+      id: "s1",
+      toolCall: tc1,
+    });
+    expect(next.messages[0]!.toolCalls).toEqual([tc1]);
+  });
+
+  it("initializes the toolCalls array when the seeded message has none", () => {
+    const bare: ChatMessage = { id: "b1", role: "assistant", content: "" };
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: bare,
+    });
+    const next = chatReducer(seeded, {
+      type: ChatActionType.AppendToolCall,
+      id: "b1",
+      toolCall: tc1,
+    });
+    expect(next.messages[0]!.toolCalls).toEqual([tc1]);
+  });
+
+  it("preserves call order across multiple tool calls, with no dedupe", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const a = chatReducer(seeded, {
+      type: ChatActionType.AppendToolCall,
+      id: "s1",
+      toolCall: tc1,
+    });
+    const b = chatReducer(a, {
+      type: ChatActionType.AppendToolCall,
+      id: "s1",
+      toolCall: tc2,
+    });
+    const c = chatReducer(b, {
+      type: ChatActionType.AppendToolCall,
+      id: "s1",
+      toolCall: tc1,
+    });
+    expect(c.messages[0]!.toolCalls).toEqual([tc1, tc2, tc1]);
+  });
+
+  it("is a no-op when the message id is unknown", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const next = chatReducer(seeded, {
+      type: ChatActionType.AppendToolCall,
+      id: "missing",
+      toolCall: tc1,
+    });
+    expect(next).toBe(seeded);
+  });
+
+  it("does not touch unrelated message fields", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const next = chatReducer(seeded, {
+      type: ChatActionType.AppendToolCall,
+      id: "s1",
+      toolCall: tc1,
+    });
+    expect(next.messages[0]!.streaming).toBe(true);
+    expect(next.messages[0]!.content).toBe("");
+    expect(next.messages[0]!.reasoning).toEqual([]);
+  });
+});
+
+describe("chatReducer 'set_trace_timing'", () => {
+  it("sets requestStartedAt on the matching message", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const next = chatReducer(seeded, {
+      type: ChatActionType.SetTraceTiming,
+      id: "s1",
+      patch: { requestStartedAt: 1000 },
+    });
+    expect(next.messages[0]!.requestStartedAt).toBe(1000);
+  });
+
+  it("merges firstAnswerAt and finishedAt set by separate dispatches", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const a = chatReducer(seeded, {
+      type: ChatActionType.SetTraceTiming,
+      id: "s1",
+      patch: { requestStartedAt: 1000 },
+    });
+    const b = chatReducer(a, {
+      type: ChatActionType.SetTraceTiming,
+      id: "s1",
+      patch: { firstAnswerAt: 1500 },
+    });
+    const c = chatReducer(b, {
+      type: ChatActionType.SetTraceTiming,
+      id: "s1",
+      patch: { finishedAt: 2000 },
+    });
+    expect(c.messages[0]!.requestStartedAt).toBe(1000);
+    expect(c.messages[0]!.firstAnswerAt).toBe(1500);
+    expect(c.messages[0]!.finishedAt).toBe(2000);
+  });
+
+  it("is a no-op when the message id is unknown", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const next = chatReducer(seeded, {
+      type: ChatActionType.SetTraceTiming,
+      id: "missing",
+      patch: { finishedAt: 2000 },
+    });
+    expect(next).toBe(seeded);
+  });
+
+  it("does not touch unrelated message fields", () => {
+    const seeded = chatReducer(initialChatState, {
+      type: ChatActionType.Add,
+      message: streamingBot,
+    });
+    const next = chatReducer(seeded, {
+      type: ChatActionType.SetTraceTiming,
+      id: "s1",
+      patch: { finishedAt: 2000 },
+    });
+    expect(next.messages[0]!.streaming).toBe(true);
+    expect(next.messages[0]!.content).toBe("");
   });
 });
 
@@ -604,6 +821,7 @@ describe("chatReducer conversation tracking", () => {
   it("'load_conversation' clears citation UI from the prior conversation", () => {
     const prior: ChatState = {
       messages: [botMsg],
+      pendingPrompt: null,
       conversationId: "conv-1",
       focusedCitationId: "doc-1",
       activeCitation: {

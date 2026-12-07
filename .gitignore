@@ -426,6 +426,7 @@ FodyWeavers.xsd
 # Python
 .env
 .venv
+.venv-*/
 
 temp/
 .azure
@@ -455,3 +456,13 @@ Pipfile.lock
 # Ignore sample code folder
 data/sample_code/
 .azurite/
+
+# Engagement notes and confidential source data can contain subscription IDs,
+# resource names, live endpoints or confidential documents, so they never go to
+# a shared repo. Keep them under these folders (or in .git/info/exclude).
+docs/engagements/
+data/private/
+# Microsoft 365 agent app package (built by python -m m365_agent.manifest)
+dist/m365_agent/
+# Playwright MCP browser-automation output (page snapshots, screenshots)
+.playwright-mcp/

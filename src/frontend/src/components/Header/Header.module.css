@@ -37,6 +37,13 @@
   border-radius: var(--borderRadiusMedium);
 }
 
+.logo {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--borderRadiusMedium);
+}
+
 .brandButton:focus-visible {
   outline: 2px solid var(--colorStrokeFocus2);
   outline-offset: 2px;

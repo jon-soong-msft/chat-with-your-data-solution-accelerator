@@ -2,6 +2,79 @@
 
 These instructions are **always loaded**. Read them before doing anything else.
 
+## Accelerator applicability
+
+This repository is a community accelerator built on
+[Azure-Samples/chat-with-your-data-solution-accelerator](https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator)
+(MIT). The upstream planning tree that the rules below and many code comments
+cite (`v2/docs/`: development plan, pillars, ADRs, exception-handling policy
+and defect registry) is published on upstream's
+[`dev-v2` branch](https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator/tree/dev-v2/v2/docs)
+and is not copied into this repository; neither are
+`.github/instructions/v2-*.instructions.md` or the repo-memory file
+`cwyd-tech-stack.md`. Treat the root application and its co-located tests as
+the source of truth. Do not block a focused defect fix on those absent
+references, and do not create replacement planning trees solely to satisfy
+them.
+
+### Persona packages — deployment-specific content lives in one folder
+
+Everything user-facing is data in a persona package,
+`personas/<id>/persona.json` plus its `assets/` (guide:
+[personas/README.md](../personas/README.md)); `CWYD_PERSONA` selects it
+(default `default`, the generic accelerator persona).
+
+- Never hard-code an organization's name, assistant name, logo, colours,
+  prompt identity, starter questions, office cast or lines, or Microsoft 365
+  app branding in code, tests or docs. Read them from the persona: the web app
+  imports `PERSONA` from `@/persona/persona` (validated by
+  `parsePersona`); Python uses `backend.core.persona.active_persona()`.
+  Tests assert against `PERSONA` / `active_persona()` values, not literals,
+  so they pass for any persona.
+- A deployment for a particular organization differs from this baseline only
+  by its `personas/<id>/` folder (and its untracked azd environment), so
+  features merge back without organization-specific content. Adding a field
+  to `persona.json` means updating `src/frontend/src/models/persona.tsx`,
+  `parsePersona`, the Python model in `src/backend/core/persona.py` when
+  Python consumes it, `personas/default/persona.json` and
+  `personas/README.md` together.
+- Persona-owned azd settings go in `deployment.env`; the preprovision hook
+  (`infra/scripts/pre-provision/apply_persona.py`) applies them. Hard Rule #18
+  still applies: no tenant, subscription, identity or resource ids, and no
+  secrets, in a persona.
+- Engagement notes and confidential source documents never enter the
+  repository: keep them under the git-ignored `docs/engagements/` and
+  `data/private/` folders (or in `.git/info/exclude`).
+
+### Microsoft 365 Copilot custom engine agent
+
+Hard Rule #7 bans **Azure Bot Service**, with one exception in this
+accelerator: the optional Microsoft 365 Agents SDK *custom engine agent* that
+brings CWYD into Microsoft 365 Copilot Chat and Teams. The `azd`
+postprovision hook (or a manual sideload) publishes the generated app package
+to the tenant's Teams org app catalog through Microsoft Graph (delegated admin
+sign-in, no stored secrets) and installs it for the signed-in user; Teams
+admin app-permission policies govern who else can see it. Scope of the
+exception:
+
+- Code lives in `src/m365_agent/` (tests in `tests/m365_agent/`), runs as its
+  own container (`docker/Dockerfile.m365agent`), and is a thin client of the
+  CWYD backend `POST /api/conversation` SSE stream — it never re-implements
+  orchestration, prompts, or citation formatting (Hard Rules #5, #20).
+- The Azure Bot resource uses `UserAssignedMSI` (no client secrets) and is
+  provisioned only when the `enableM365Agent` Bicep parameter is `true`
+  (default `false`), so the default `azd up` is unchanged.
+- The Microsoft 365 app package is generated from a template at packaging
+  time; tenant / identity ids are never committed (Hard Rule #18).
+- Catalog publish + per-user install lives in `src/m365_agent/publish.py`
+  and is driven by the `azd` postprovision hook
+  (`infra/scripts/post-provision/azd_postprovision.{ps1,sh}`). Branding
+  (names, descriptions, accent colour, icons) comes from the selected persona
+  package's `m365` section; ids and versions come from `azd` env values,
+  never tracked files.
+- Everything else in Hard Rule #7 (Teams *message extensions*, one-click
+  ARM button, banned SDKs, Key Vault for app secrets) remains binding.
+
 ## Repository layout (truth)
 
 - `cwyd-v1/` — **v1 (legacy, frozen)**. Flask + Streamlit + Semantic Kernel + Prompt Flow + direct Azure OpenAI SDK. **Do not extend.** Only touch v1 to perform documented removals listed in [v2/docs/development_plan.md](../v2/docs/development_plan.md) §2.1. All v1 code, infra, docker, scripts, and tests live under `cwyd-v1/`.
@@ -53,7 +126,7 @@ Specifically:
 16. **No process narrative in production code.** Comments and docstrings under `src/**` describe **what the code is** — not how it got there, what unit shipped it, what phase it lives in, or what work lands next. The repo's process state lives in [v2/docs/development_plan.md](../v2/docs/development_plan.md), commit history, and tracked debt rows — not in source files that rot the moment a phase advances. **Forbidden in production-code comments + docstrings:** (a) forward-looking unit IDs and "next-work" pointers (`"U11 lands next"`, `"X lands in Phase 7"`, `"future smoke / e2e tests can assert"`); (b) bare unit IDs in any role (the token `\bU\d+[a-z]?\b` — `U7g`, `U10c` etc. — even inside a Phase header tail, even as a cross-module pointer parenthetical); (b2) dev_plan §4 task numbers (the token `\btask\s+#\d+\b` — `task #20`, `task #41` etc. — even inside a Phase header tail, even as a parenthetical next to a live symbol name); (c) phase roll-forward narrative (`"the Phase 6 blueprint set landed so far"`, `"as of <date>"`, `"so far"` adjacent to `Phase`); (d) dev_plan section citations (`"per [v2/docs/development_plan.md] §4.6.1"` — the dev_plan is the work-tracker, not API docs); (e) self-narrative (`"added in this turn"`, `"removed in CU-009b"`); (f) process date stamps (`"2026-05-28"`, `"REFACTOR-B (2026-05-06)"`) — git blame is the source of truth. **Permitted (carve-outs):**
     - **inline `# pyright: ignore[...]` debt citations** carrying a `<DEBT-ID>` token (e.g. `# Debt (dev_plan §0.1 U8i-EMBEDDER-CTOR-DEBT): ...`) — the gate carves out any line containing the substring `-DEBT`, anchoring the comment to a tracked debt row (Hard Rule #11/#15 contract).
     - **standing-policy anchors** (`"per Hard Rule #15"`, `"per Hard Rule #11(a)"`) — these cite live, stable policy that lives in a stable doc, not transient process.
-    - **architectural cross-module pointers naming live symbols** (`"Companion to functions.add_url.blueprint"`, `"Consumed by the HTTP trigger in blueprint.py"`) — these describe relationships between symbols that still exist, with no unit-ID tag attached.
+    - **architectural cross-module pointers naming live symbols** (`"Companion to functions.batch_push.blueprint"`, `"Consumed by the queue trigger in blueprint.py"`) — these describe relationships between symbols that still exist, with no unit-ID tag attached.
     - **Azure SDK API version literals** (`"2024-12-01-preview"`, `"api version 2025-04-01"`) — these are technical content the SDK pins on, not process dates; the gate distinguishes them by the trailing `-preview` / `-ga` suffix or by an `api version` context phrase anywhere in the surrounding docstring or comment block.
 
     Enforced by `tests/shared/test_no_process_narrative_in_src.py` (per-file gate; AST-walks docstrings + `tokenize`-walks comments under `src/`, runs a fixed regex set, applies the carve-outs above at line granularity except for the API version carve-out which is block-scoped). The gate has no growable allow-list — fix the comment, do not exempt the file. If a genuinely new carve-out class surfaces, raise it as a Hard Rule #16 amendment request before adding it to the gate.

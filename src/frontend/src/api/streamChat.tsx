@@ -53,12 +53,13 @@ const DEFAULT_BASE_DELAY_MS = 500;
 const CONVERSATION_EVENT = "conversation";
 
 /**
- * Absolute URL of the conversation endpoint. The backend origin comes
- * from the runtime `getBackendUrl()` seam (the `/config` `backendUrl`
- * resolved at boot, falling back to build-time `VITE_BACKEND_URL`) so
- * the same build targets the same-origin dev proxy and the deployed
- * separate-origin backend without a rebuild -- matching the
- * `documentHref` / `HistoryPanel` base convention.
+ * URL of the conversation endpoint. The backend origin comes from the
+ * runtime `getBackendUrl()` seam, which resolves to an empty string in
+ * every deployed topology (the frontend's own `/api/*` reverse proxy
+ * handles the backend hop server-side -- see `proxy_backend` in
+ * `frontend_app.py`) and falls back to build-time `VITE_BACKEND_URL`
+ * only for the Vite dev server, where `/config` doesn't exist --
+ * matching the `documentHref` / `HistoryPanel` base convention.
  */
 function conversationUrl(): string {
   return `${getBackendUrl()}${CONVERSATION_PATH}`;

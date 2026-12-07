@@ -45,7 +45,7 @@ _BASE_ENV: dict[str, str] = {
     "AZURE_AI_PROJECT_ENDPOINT": "https://ai-cwyd001.services.ai.azure.com/api/projects/proj",
     "AZURE_AI_AGENT_API_VERSION": "2025-05-01",
     "AZURE_OPENAI_API_VERSION": "2024-12-01-preview",
-    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.1",
+    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.6-sol",
     "AZURE_OPENAI_EMBEDDING_DEPLOYMENT": "text-embedding-3-small",
     "AZURE_DB_TYPE": "cosmosdb",
     "AZURE_INDEX_STORE": "AzureSearch",
@@ -73,9 +73,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _patch_route_deps(
     monkeypatch: pytest.MonkeyPatch,
-    execute: Callable[
-        [BatchPushQueueMessage, AppSettings], Awaitable[list[SearchDocument]]
-    ],
+    execute: Callable[..., Awaitable[list[SearchDocument]]],
     settings: AppSettings | None = None,
 ) -> None:
     resolved = settings or AppSettings()
@@ -122,9 +120,10 @@ async def test_happy_path_parses_envelope_and_dispatches_to_execute(
     captured: dict[str, object] = {}
 
     async def fake_execute(
-        message: BatchPushQueueMessage, settings: AppSettings
+        message: BatchPushQueueMessage, settings: AppSettings, attempt: int = 1
     ) -> list[SearchDocument]:
         captured["message"] = message
+        captured["attempt"] = attempt
         captured["settings_type"] = type(settings).__name__
         return [
             SearchDocument(
@@ -149,6 +148,37 @@ async def test_happy_path_parses_envelope_and_dispatches_to_execute(
     assert parsed.filename == "a.txt"
     assert parsed.ingestion_job_id == "job-1"
     assert captured["settings_type"] == "AppSettings"
+    # A message without a dequeue count is treated as the first attempt.
+    assert captured["attempt"] == 1
+
+
+@pytest.mark.asyncio
+async def test_dequeue_count_is_forwarded_as_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    envelope = BatchPushQueueMessage(
+        container_name="documents", filename="a.txt", ingestion_job_id="job-1"
+    )
+    captured: dict[str, object] = {}
+
+    async def fake_execute(
+        message: BatchPushQueueMessage, settings: AppSettings, attempt: int = 1
+    ) -> list[SearchDocument]:
+        captured["attempt"] = attempt
+        return []
+
+    _patch_route_deps(monkeypatch, fake_execute)
+
+    class _RedeliveredMessage(func.QueueMessage):
+        @property
+        def dequeue_count(self) -> int:
+            return 3
+
+    msg = _RedeliveredMessage(body=envelope.model_dump_json().encode())
+
+    await batch_push(msg)
+
+    assert captured["attempt"] == 3
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +216,7 @@ async def test_azure_error_in_execute_reraises_and_logs_exception(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def fake_execute(
-        message: BatchPushQueueMessage, settings: AppSettings
+        message: BatchPushQueueMessage, settings: AppSettings, attempt: int = 1
     ) -> list[SearchDocument]:
         raise AzureError("upstream blob 503")
 
@@ -215,7 +245,7 @@ async def test_unexpected_exception_in_execute_reraises_safety_net(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def fake_execute(
-        message: BatchPushQueueMessage, settings: AppSettings
+        message: BatchPushQueueMessage, settings: AppSettings, attempt: int = 1
     ) -> list[SearchDocument]:
         raise RuntimeError("totally unexpected")
 
@@ -241,9 +271,6 @@ def test_batch_push_route_registered_on_app() -> None:
     # Importing function_app must register the batch_push blueprint.
     function_names = {fb._function._name for fb in app._function_builders}  # type: ignore[attr-defined]
     assert "batch_push" in function_names
-    # Regression: previously registered routes still present.
-    assert "batch_start" in function_names
-    assert "health" in function_names
 
 
 # ---------------------------------------------------------------------------
@@ -276,17 +303,37 @@ class _StubCredProvider:
         return _StubCredCM()
 
 
+class _StubBlobClient:
+    """Records the ingestion-status metadata stamps written to the blob."""
+
+    def __init__(self, name: str) -> None:
+        self.blob_name = name
+        self.stamps: list[dict[str, str]] = []
+
+    async def set_blob_metadata(self, metadata: dict[str, str]) -> None:
+        self.stamps.append(metadata)
+
+
 class _StubContainerClient:
     """Async CM standing in for azure.storage.blob.aio.ContainerClient."""
 
     def __init__(self, **_kwargs: object) -> None:
-        pass
+        self.blob_clients: list[_StubBlobClient] = []
+        _CREATED_CONTAINERS.append(self)
+
+    def get_blob_client(self, name: str) -> _StubBlobClient:
+        client = _StubBlobClient(name)
+        self.blob_clients.append(client)
+        return client
 
     async def __aenter__(self) -> "_StubContainerClient":
         return self
 
     async def __aexit__(self, *_exc: object) -> None:
         return None
+
+
+_CREATED_CONTAINERS: list[_StubContainerClient] = []
 
 
 def _patch_execute_collaborators(
@@ -417,3 +464,46 @@ async def test_execute_propagates_ensure_schema_failure_and_still_closes_provide
     # do not leak the asyncpg pool / HTTP client.
     assert record == ["ensure_schema", "aclose"]
     assert "batch_push_handler" not in record
+
+
+@pytest.mark.asyncio
+async def test_execute_stamps_failed_status_on_the_blob_and_reraises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record: list[str] = []
+
+    class _FailingSearch(BaseSearch):
+        def __init__(self, **_kw: object) -> None:
+            pass
+
+        async def search(self, query: str, **_kwargs: object) -> Sequence[SearchResult]:
+            return []
+
+        async def delete_by_source(self, source: str) -> int:
+            return 0
+
+        async def ensure_schema(self) -> None:
+            raise AzureError("ddl rejected")
+
+        async def aclose(self) -> None:
+            record.append("aclose")
+
+    _CREATED_CONTAINERS.clear()
+    _patch_execute_collaborators(monkeypatch, _FailingSearch(), record=record)
+    envelope = BatchPushQueueMessage(
+        container_name="documents", filename="a.txt", ingestion_job_id="job-x"
+    )
+
+    with pytest.raises(AzureError, match="ddl rejected"):
+        await bp_module._execute(envelope, AppSettings(), attempt=2)
+
+    (container,) = _CREATED_CONTAINERS
+    (blob,) = container.blob_clients
+    assert blob.blob_name == "a.txt"
+    (stamp,) = blob.stamps
+    assert stamp["cwyd_stage"] == "failed"
+    assert stamp["cwyd_failed_stage"] == "queued"
+    assert stamp["cwyd_job_id"] == "job-x"
+    assert stamp["cwyd_attempt"] == "2"
+    assert stamp["cwyd_max_attempts"] == "5"
+    assert stamp["cwyd_error"] == "AzureError: ddl rejected"

@@ -6,18 +6,26 @@ from unittest.mock import patch
 import pytest
 
 from backend.core.providers.parsers import registry as parsers_registry
-from backend.core.providers.parsers.base import BaseParser
+from backend.core.providers.parsers.base import BaseParser, ExtractedDocument
 from backend.core.registry import Registry
 from backend.core.types import Chunk
+
+
+class _PreparedExtraction(ExtractedDocument):
+    def __init__(self, chunks: list[Chunk]) -> None:
+        self._chunks = chunks
+
+    def chunk(self) -> list[Chunk]:
+        return list(self._chunks)
 
 
 class _FakeParser(BaseParser):
     """Minimal concrete BaseParser used to exercise the registry."""
 
-    async def parse(self, content: bytes, *, source: str) -> list[Chunk]:
-        return [
-            Chunk(id=f"{source}__0", content=content.decode(), source=source, index=0)
-        ]
+    async def extract(self, content: bytes, *, source: str) -> ExtractedDocument:
+        return _PreparedExtraction(
+            [Chunk(id=f"{source}__0", content=content.decode(), source=source, index=0)]
+        )
 
 
 @pytest.fixture
@@ -83,8 +91,8 @@ def test_duplicate_registration_different_value_raises(
     isolated_registry: Registry[type[BaseParser]],
 ) -> None:
     class _OtherParser(BaseParser):
-        async def parse(self, content: bytes, *, source: str) -> list[Chunk]:
-            return []
+        async def extract(self, content: bytes, *, source: str) -> ExtractedDocument:
+            return _PreparedExtraction([])
 
     isolated_registry.register("txt")(_FakeParser)
 

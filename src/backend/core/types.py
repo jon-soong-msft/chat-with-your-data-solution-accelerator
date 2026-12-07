@@ -234,7 +234,7 @@ class SearchDocument(BaseModel):
     """A document written to the search index by an ingestion handler.
 
     Wire shape produced by the Functions ingestion pipeline
-    (``batch_push``, ``add_url``, ``search_skill``) and consumed by
+    (``batch_push``) and consumed by
     :func:`backend.core.providers.search.writer.push_documents`, which
     calls ``model_dump()`` at the Azure Search SDK boundary. Field
     names mirror the read-side mapping in
@@ -250,7 +250,7 @@ class SearchDocument(BaseModel):
     added here AND mirrored on the read side).
 
     YAGNI breadcrumb: ``url`` is intentionally omitted today --
-    ``batch_push`` / ``add_url`` do not yet produce a SAS URL or
+    ``batch_push`` does not yet produce a SAS URL or
     source URL field. When the field arrives, add it here AND to
     ``_DEFAULT_SELECT_FIELDS`` in ``azure_search.py`` AND to
     :class:`SearchResult` so read + write stay in lockstep.
@@ -458,46 +458,168 @@ class RuntimeConfig(BaseModel):
     )
 
 
+class AdminAuditAction(StrEnum):
+    """Closed set of admin actions recorded in the admin audit log
+    (Hard Rule #11).
+
+    `PATCH_CONFIG` covers every runtime-configuration change, including
+    a reset (a PATCH that clears overrides). The document actions mirror
+    the admin document routes: upload a file, ingest a URL, reprocess
+    every stored document, and delete one indexed source.
+    """
+
+    PATCH_CONFIG = "patch_config"
+    UPLOAD_DOCUMENT = "upload_document"
+    INGEST_URL = "ingest_url"
+    REPROCESS_DOCUMENTS = "reprocess_documents"
+    DELETE_DOCUMENT = "delete_document"
+
+
 class AdminAuditEntry(BaseModel):
-    """Append-only audit row for admin config mutations.
+    """Append-only audit row for one successful admin action.
 
-    Persisted by `BaseDatabaseClient.write_admin_audit` after every
-    successful `PATCH /api/admin/config`. The wire
-    shape is uniform across providers (Cosmos: one item with
-    `type=admin_audit` in the `_system` partition; Postgres: one
-    row in `admin_audit` table) and captures the four answers
-    an operator forensic query needs:
+    Persisted by `BaseDatabaseClient.write_admin_audit` after a
+    successful admin mutation: a configuration PATCH, or a document
+    upload / URL ingest / reprocess / delete. The wire shape is uniform
+    across providers (Cosmos: one item with `type=admin_audit` in the
+    `_system` partition; Postgres: one row in the `admin_audit` table)
+    and answers the questions an audit query needs:
 
-    * **who** -- `actor` is the admin user id (Entra object id)
-      surfaced by `get_user_id` / `UserIdDep` in `backend.dependencies`.
-    * **what** -- `action` is a short verb (today: `"patch_config"`)
-      that lets a future audit query filter by operation kind.
-    * **before** / **after** -- the `RuntimeConfig` snapshots the
-      PATCH route observed before applying the merge and the merged
-      shape it persisted. `before is None` on the first-ever PATCH
-      (no prior override row) -- distinct from
-      `RuntimeConfig()` (every override cleared), see
-      `test_write_admin_audit_serializes_before_as_none_for_first_patch`.
+    * **who** -- `actor` is the admin's Entra object id surfaced by
+      `get_user_id` / `UserIdDep` in `backend.dependencies`;
+      `actor_name` is the sign-in name Easy Auth reports for the same
+      caller (`get_user_name` / `UserNameDep`), empty when no sign-in
+      fronts the app.
+    * **what** -- `action` names the operation and `target` the
+      document filename, URL, or source it applied to (empty for
+      configuration changes and for reprocessing every document).
+    * **before** / **after** -- for `PATCH_CONFIG`, the
+      `RuntimeConfig` the route observed before the merge and the
+      merged shape it persisted. `before is None` on the first-ever
+      PATCH (no prior override row), distinct from `RuntimeConfig()`
+      (every override cleared). Both stay `None` for document actions.
+    * **details** -- `metadata` carries the receipt the admin received
+      for a document action (for example the deleted chunk count), so
+      the row is self-describing.
     * **when** -- the storage layer assigns `created_at` (ISO-8601
       UTC) on persist alongside the row id (mirrors `add_message`),
       so the router fires-and-forgets without minting timestamps
       itself.
 
-    The router builds the entry with `actor / action / before /
-    after` and the storage layer fills `id` + `created_at` -- the
-    return type of `write_admin_audit` is `None` because the
-    audit log is fire-and-forget; no caller needs the row id back.
+    The return type of `write_admin_audit` is `None` because the audit
+    log is fire-and-forget; no caller needs the row id back.
     """
 
-    actor: str
-    action: str
-    before: RuntimeConfig | None = None
-    after: RuntimeConfig
+    actor: str = Field(description="Entra object id of the admin who acted.")
+    actor_name: str = Field(
+        default="",
+        description="Sign-in name of the admin; empty when none was reported.",
+    )
+    action: AdminAuditAction = Field(description="Admin action that was performed.")
+    target: str = Field(
+        default="",
+        description=(
+            "Document filename, URL, or source the action applied to; empty "
+            "for configuration changes and for reprocessing every document."
+        ),
+    )
+    before: RuntimeConfig | None = Field(
+        default=None,
+        description=(
+            "Runtime overrides before a configuration change; null on the "
+            "first-ever change and for document actions."
+        ),
+    )
+    after: RuntimeConfig | None = Field(
+        default=None,
+        description=(
+            "Runtime overrides persisted by a configuration change; null for "
+            "document actions."
+        ),
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Receipt of a document action, such as the deleted chunk count.",
+    )
+
+
+class AdminAuditRecord(AdminAuditEntry):
+    """A stored `AdminAuditEntry` plus its storage-assigned id and time.
+
+    Returned newest-first by `BaseDatabaseClient.list_admin_audit`; the
+    admin activity log is built from these rows.
+    """
+
+    id: str = Field(description="Storage-assigned row id.")
+    created_at: str = Field(
+        description="ISO-8601 UTC timestamp when the action was recorded."
+    )
+
+
+class UserAuditAction(StrEnum):
+    """Closed set of user actions recorded in the user audit log
+    (Hard Rule #11).
+
+    `DELETE_CONVERSATION` -- the user deleted one of their chats.
+    `BLOCKED_INPUT` -- a safety guard blocked the user's message before
+    it reached the model.
+    """
+
+    DELETE_CONVERSATION = "delete_conversation"
+    BLOCKED_INPUT = "blocked_input"
+
+
+class UserAuditEntry(BaseModel):
+    """Append-only audit row for one user action.
+
+    Persisted by `BaseDatabaseClient.write_user_audit` (Cosmos: one
+    item with `type=user_audit` in the user's own partition; Postgres:
+    one row in the `user_audit` table), next to -- but separate from --
+    the admin audit log:
+
+    * **who** -- `user_id` is the caller's Entra object id;
+      `user_name` is the Easy Auth sign-in name, empty when none was
+      reported (for example requests relayed by the Microsoft 365
+      agent).
+    * **what** -- `action`, plus the `conversation_id` it concerns
+      (`None` when a message is blocked before any chat exists).
+    * **content** -- the user-written text the action concerns: the
+      deleted chat's title, or the blocked message.
+    * **details** -- `metadata`: for a deletion, the chat's creation
+      time and message count; for a blocked message, the guard's code
+      and the categories it flagged.
+    * **when** -- the storage layer assigns `created_at` (ISO-8601 UTC)
+      and the row id on persist.
+    """
+
+    user_id: str = Field(description="Entra object id of the user who acted.")
+    user_name: str = Field(
+        default="",
+        description="Sign-in name of the user; empty when none was reported.",
+    )
+    action: UserAuditAction = Field(description="User action that was recorded.")
+    conversation_id: str | None = Field(
+        default=None,
+        description="Chat the action concerns; null when no chat exists yet.",
+    )
+    content: str = Field(
+        default="",
+        description="Deleted chat's title, or the blocked message text.",
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Action details: a deleted chat's creation time and message "
+            "count, or the safety guard's code and flagged categories."
+        ),
+    )
 
 
 __all__ = [
     "AadScope",
+    "AdminAuditAction",
     "AdminAuditEntry",
+    "AdminAuditRecord",
     "ChatChunk",
     "ChatMessage",
     "ChatRole",
@@ -510,4 +632,6 @@ __all__ = [
     "RuntimeConfig",
     "SearchDocument",
     "SearchResult",
+    "UserAuditAction",
+    "UserAuditEntry",
 ]

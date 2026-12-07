@@ -102,8 +102,16 @@ npm run dev
 
 Set `VITE_BACKEND_URL` to the backend origin, for example `http://localhost:8000`.
 
+## Choose a persona
+
+The web app, the backend prompt and the Docker images use the `default`
+persona package unless `CWYD_PERSONA` names another folder under `personas/`.
+Set it in the shell before `npm run dev` (the Vite dev server reads it at
+start), in `.env` for the backend, or before `docker compose ... up --build`.
+See [Persona packages](../personas/README.md).
+
 ## Related documentation
 
 * [Architecture overview](architecture.md)
-* [Deploy with azd](LOCAL_DEPLOYMENT.md)
+* [Deploy with azd](DeploymentGuide.md)
 * [Admin and configuration](admin.md)

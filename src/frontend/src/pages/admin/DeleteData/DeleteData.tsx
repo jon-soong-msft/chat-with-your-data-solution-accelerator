@@ -25,10 +25,11 @@ import {
   useCallback,
   useEffect,
   useReducer,
+  useState,
   type JSX,
 } from "react";
 import { Button } from "@fluentui/react-components";
-import { deleteDocument, listDocuments } from "@/api/admin";
+import { deleteDocument, getAdminStatus, listDocuments } from "@/api/admin";
 import type { SourceListing } from "@/models/admin";
 import {
   LoadStatus,
@@ -40,6 +41,95 @@ interface RowState {
   listing: SourceListing;
   deleteStatus: RowDeleteStatus;
   deleteError?: string;
+}
+
+type WebSearchState =
+  | { status: typeof LoadStatus.Loading }
+  | { status: typeof LoadStatus.Loaded; domains: string[] }
+  | { status: typeof LoadStatus.Failed; error: string };
+
+/**
+ * Read-only view of the domains web search may ground answers on. The
+ * allow-list is deployment configuration (`CWYD_WEB_SEARCH_ALLOWED_DOMAINS`),
+ * so it is shown here alongside the indexed sources but never edited.
+ */
+function WebSearchSources(): JSX.Element {
+  const [state, setState] = useState<WebSearchState>({
+    status: LoadStatus.Loading,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    getAdminStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setState({
+            status: LoadStatus.Loaded,
+            domains: status.web_search_allowed_domains,
+          });
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setState({ status: LoadStatus.Failed, error: errorMessage(err) });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <section
+      aria-label="web search sources"
+      data-testid="web-search-section"
+      className={styles.section}
+    >
+      <div className={styles.sectionHeader}>
+        <h3 className={styles.sectionTitle}>Web search sources</h3>
+      </div>
+      <p className={styles.sectionHint}>
+        When the indexed sources don&apos;t answer a question, the assistant
+        may search these websites. Results from any other site are excluded.
+        The list is set at deployment (CWYD_WEB_SEARCH_ALLOWED_DOMAINS).
+      </p>
+
+      {state.status === LoadStatus.Loading ? (
+        <p className={styles.statusMessage} data-testid="web-search-loading">
+          Loading web search sources…
+        </p>
+      ) : null}
+
+      {state.status === LoadStatus.Failed ? (
+        <p className={styles.errorMessage} data-testid="web-search-error">
+          {state.error}
+        </p>
+      ) : null}
+
+      {state.status === LoadStatus.Loaded && state.domains.length === 0 ? (
+        <p className={styles.statusMessage} data-testid="web-search-disabled">
+          Web search is off. Answers use the indexed sources only.
+        </p>
+      ) : null}
+
+      {state.status === LoadStatus.Loaded && state.domains.length > 0 ? (
+        <ul className={styles.domainList} data-testid="web-search-domains">
+          {state.domains.map((domain) => (
+            <li key={domain} data-testid={`web-search-domain-${domain}`}>
+              <a
+                href={`https://${domain}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.domainLink}
+              >
+                {domain}
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
 }
 
 interface DeleteDataState {
@@ -480,6 +570,8 @@ export function DeleteData(): JSX.Element {
           </table>
         ) : null}
       </section>
+
+      <WebSearchSources />
 
       {state.pendingDeleteSources !== null
         ? (() => {

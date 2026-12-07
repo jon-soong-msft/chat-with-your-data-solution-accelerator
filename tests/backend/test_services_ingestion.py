@@ -1,6 +1,7 @@
 """Tests for ``backend.services.ingestion``."""
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -12,11 +13,13 @@ from azure.core.exceptions import AzureError
 import backend.services.ingestion as ingestion_module
 from backend.core.settings import IngestionTrigger
 from backend.models.admin import IngestUrlRequest, UploadResponse
+from functions.core.ingestion_status import IngestionStage
 from backend.services.ingestion import (
     MAX_UPLOAD_SIZE_BYTES,
     UploadRejected,
     _blob_name_for_url,
     ingest_url,
+    list_ingestion_status,
     reprocess_all,
     upload_document,
     validate_upload,
@@ -200,10 +203,16 @@ async def test_upload_document_uploads_blob_and_enqueues_push(
     assert captured["kwargs"]["queue_name"] == "doc-processing"
     assert captured["kwargs"]["credential"] is credential
 
-    # Blob uploaded with overwrite=True so retries replace cleanly.
-    container_client.upload_blob.assert_awaited_once_with(
-        name="report.pdf", data=b"hello world", overwrite=True
-    )
+    # Blob uploaded with overwrite=True so retries replace cleanly, and
+    # stamped ``queued`` under the same correlation id the receipt carries.
+    container_client.upload_blob.assert_awaited_once()
+    _, upload_kwargs = container_client.upload_blob.call_args
+    assert upload_kwargs["name"] == "report.pdf"
+    assert upload_kwargs["data"] == b"hello world"
+    assert upload_kwargs["overwrite"] is True
+    assert upload_kwargs["metadata"]["cwyd_stage"] == "queued"
+    assert upload_kwargs["metadata"]["cwyd_job_id"] == response.ingestion_job_id
+    assert "cwyd_updated_at" in upload_kwargs["metadata"]
 
     # Push envelope enqueued onto the queue_client with the right shape.
     fake_enqueue.assert_awaited_once()
@@ -243,10 +252,13 @@ async def test_upload_document_event_grid_trigger_uploads_blob_without_enqueue(
         credential=MagicMock(),
     )
 
-    # Blob still written (Event Grid keys off the BlobCreated event).
-    container_client.upload_blob.assert_awaited_once_with(
-        name="report.pdf", data=b"hello world", overwrite=True
-    )
+    # Blob still written (Event Grid keys off the BlobCreated event) and
+    # stamped ``queued`` -- the Event Grid hop is still pending.
+    container_client.upload_blob.assert_awaited_once()
+    _, upload_kwargs = container_client.upload_blob.call_args
+    assert upload_kwargs["name"] == "report.pdf"
+    assert upload_kwargs["overwrite"] is True
+    assert upload_kwargs["metadata"]["cwyd_stage"] == "queued"
     # Backend did NOT enqueue -- Event Grid -> blob-events -> blob_event
     # owns the push.
     fake_enqueue.assert_not_called()
@@ -475,3 +487,124 @@ def test_validate_upload_rejects_oversized_content() -> None:
 def test_validate_upload_accepts_content_at_the_limit() -> None:
     # Exactly the cap is allowed; only strictly-over is rejected.
     validate_upload("big.txt", MAX_UPLOAD_SIZE_BYTES, settings=_upload_settings())
+
+
+# ---------------------------------------------------------------------------
+# list_ingestion_status -- decode per-blob progress stamps
+# ---------------------------------------------------------------------------
+
+
+class _FakeStatusContainer:
+    """Async CM standing in for ``ContainerClient`` on the listing path."""
+
+    def __init__(self, blobs: list[Any], *, fail: bool = False) -> None:
+        self._blobs = blobs
+        self._fail = fail
+        self.include: object = None
+        self.kwargs: dict[str, Any] = {}
+
+    def __call__(self, **kwargs: Any) -> "_FakeStatusContainer":
+        self.kwargs = kwargs
+        return self
+
+    async def __aenter__(self) -> "_FakeStatusContainer":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    def list_blobs(self, include: object = None) -> Any:
+        self.include = include
+        blobs = self._blobs
+        fail = self._fail
+
+        async def _iterate() -> Any:
+            if fail:
+                raise AzureError("list failed")
+            for blob in blobs:
+                yield blob
+
+        return _iterate()
+
+
+def _blob(name: str, minute: int, metadata: dict[str, str] | None) -> Any:
+    return NS(
+        name=name,
+        size=1024,
+        last_modified=datetime(2026, 1, 1, 0, minute, tzinfo=UTC),
+        metadata=metadata,
+    )
+
+
+@pytest.mark.asyncio
+async def test_list_ingestion_status_decodes_stamps_newest_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeStatusContainer(
+        [
+            _blob("legacy.pdf", 30, {}),
+            _blob(
+                "indexed.pdf",
+                1,
+                {
+                    "cwyd_stage": "indexed",
+                    "cwyd_job_id": "job-a",
+                    "cwyd_updated_at": "2026-01-01T00:10:00+00:00",
+                    "cwyd_chunk_count": "4",
+                },
+            ),
+            _blob(
+                "broken.docx",
+                2,
+                {
+                    "cwyd_stage": "failed",
+                    "cwyd_failed_stage": "embedding",
+                    "cwyd_attempt": "5",
+                    "cwyd_max_attempts": "5",
+                    "cwyd_error": "RuntimeError: boom",
+                    "cwyd_updated_at": "2026-01-01T00:20:00+00:00",
+                },
+            ),
+        ]
+    )
+    monkeypatch.setattr(ingestion_module, "ContainerClient", fake)
+
+    statuses = await list_ingestion_status(
+        settings=_settings_stub(), credential=MagicMock()
+    )
+
+    assert fake.include == ["metadata"]
+    assert fake.kwargs["container_name"] == "docs"
+    assert [s.filename for s in statuses] == [
+        "legacy.pdf",
+        "broken.docx",
+        "indexed.pdf",
+    ]
+    legacy, broken, indexed = statuses
+    assert legacy.stage is None
+    assert legacy.last_modified == "2026-01-01T00:30:00+00:00"
+    assert broken.stage is IngestionStage.FAILED
+    assert broken.failed_stage is IngestionStage.EMBEDDING
+    assert broken.attempt == 5
+    assert broken.error == "RuntimeError: boom"
+    assert indexed.stage is IngestionStage.INDEXED
+    assert indexed.chunk_count == 4
+    assert indexed.ingestion_job_id == "job-a"
+    assert indexed.size_bytes == 1024
+
+
+@pytest.mark.asyncio
+async def test_list_ingestion_status_logs_and_reraises_storage_errors(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(
+        ingestion_module, "ContainerClient", _FakeStatusContainer([], fail=True)
+    )
+    caplog.set_level("ERROR", logger="backend.services.ingestion")
+
+    with pytest.raises(AzureError, match="list failed"):
+        await list_ingestion_status(settings=_settings_stub(), credential=MagicMock())
+
+    assert any(
+        getattr(r, "operation", None) == "list_ingestion_status" for r in caplog.records
+    )

@@ -15,12 +15,12 @@
  *   file route from the blob name in `title`;
  * - nothing usable -> `null` (caller omits the link).
  *
- * The backend file route is absolute (prefixed with the runtime
- * `getBackendUrl()` origin from `/config`, not the build-time
- * `VITE_BACKEND_URL`) because the link is a top-level navigation: in the
- * deployed split-host topology the frontend and backend are separate
- * origins, and a relative `/api/files/...` would resolve against the
- * static frontend host (which serves the SPA, not the file).
+ * The backend file route is prefixed with the runtime `getBackendUrl()`
+ * origin from `/config` (empty string in every deployed topology, since
+ * the frontend's own `/api/*` reverse proxy -- `proxy_backend` in
+ * `frontend_app.py` -- resolves it server-side), so the link is always a
+ * same-origin relative `/api/files/...` even though this is a top-level
+ * navigation, not a `fetch()` call.
  */
 import type { Citation } from "@/models/chat";
 import { getBackendUrl } from "@/api/runtimeConfig";

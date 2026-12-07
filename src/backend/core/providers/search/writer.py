@@ -1,8 +1,7 @@
 """Search write-side helper for ingestion pipelines.
 
 Provides a thin, typed wrapper over Azure AI Search document upserts
-for use by Functions ingestion handlers (`batch_push`, `add_url`,
-`search_skill`).
+for use by Functions ingestion handlers (`batch_push`).
 """
 
 from collections.abc import Mapping, Sequence

@@ -1,13 +1,15 @@
 """Admin router request/response models."""
 
 from enum import StrEnum
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.agents.presets import AssistantType
 from backend.core.providers.search.base import SourceListing
-from backend.core.types import RuntimeConfig
+from backend.core.types import AdminAuditAction, RuntimeConfig
+from functions.core.ingestion_status import IngestionStage
 
 
 class ConfigSource(StrEnum):
@@ -125,6 +127,11 @@ PROMPT_FIELDS: frozenset[str] = frozenset(
 # source of truth for the backend "what's deployed" value.
 APP_VERSION = "2.0.0"
 
+# Page size of the admin activity log (``GET /api/admin/activity``): the
+# default a request gets and the most one request may ask for.
+ADMIN_ACTIVITY_DEFAULT_LIMIT = 100
+ADMIN_ACTIVITY_MAX_LIMIT = 500
+
 
 class AdminStatus(BaseModel):
     """Sanitized snapshot of the running configuration.
@@ -162,6 +169,13 @@ class AdminStatus(BaseModel):
     cors_origins: list[str] = Field(
         default_factory=list[str],
         description="Allowed CORS origins for browser clients.",
+    )
+    web_search_allowed_domains: list[str] = Field(
+        default_factory=list[str],
+        description=(
+            "Domains the agent_framework orchestrator may ground on through "
+            "web search. Empty when web search is disabled."
+        ),
     )
     version: str = Field(description="Backend application version.")
 
@@ -317,6 +331,67 @@ class UploadResponse(BaseModel):
     )
 
 
+class DocumentIngestionStatus(BaseModel):
+    """Where one stored document is in the ingestion pipeline.
+
+    One row per blob in the documents container. The progress fields
+    are decoded from the blob's ``cwyd_*`` metadata stamps and are all
+    ``None`` for a blob the pipeline never stamped (``stage=None``).
+    """
+
+    filename: str = Field(..., description="Blob name in the documents container.")
+    size_bytes: int | None = Field(
+        default=None, ge=0, description="Blob size in bytes."
+    )
+    last_modified: str | None = Field(
+        default=None,
+        description="ISO-8601 time the blob content was last written.",
+    )
+    stage: IngestionStage | None = Field(
+        default=None,
+        description=(
+            "Current pipeline stage, or ``None`` when the document has no "
+            "progress record."
+        ),
+    )
+    ingestion_job_id: str | None = Field(
+        default=None, description="Correlation id of the latest ingestion attempt."
+    )
+    updated_at: str | None = Field(
+        default=None, description="ISO-8601 time of the latest progress stamp."
+    )
+    chunk_count: int | None = Field(
+        default=None, ge=0, description="Chunks produced once extraction finished."
+    )
+    attempt: int | None = Field(
+        default=None, ge=1, description="Queue delivery attempt of the latest stamp."
+    )
+    max_attempts: int | None = Field(
+        default=None,
+        ge=1,
+        description="Attempts allowed before the message moves to the poison queue.",
+    )
+    failed_stage: IngestionStage | None = Field(
+        default=None, description="Stage the latest attempt failed in, if failed."
+    )
+    error: str | None = Field(
+        default=None, description="Summary of the latest failure, if failed."
+    )
+
+
+class IngestionStatusResponse(BaseModel):
+    """Response shape for ``GET /api/admin/documents/status``.
+
+    ``documents`` is ordered newest activity first.
+    """
+
+    documents: list[DocumentIngestionStatus] = Field(
+        default_factory=list[DocumentIngestionStatus],
+        description="One entry per document in the documents container.",
+    )
+    total: int = Field(..., ge=0, description="Number of entries in ``documents``.")
+
+
 class ReprocessResponse(BaseModel):
     """Response shape for ``POST /api/admin/documents/reprocess``.
 
@@ -325,9 +400,8 @@ class ReprocessResponse(BaseModel):
     every existing document is re-parsed + re-embedded + re-pushed
     through the same pipeline a freshly-uploaded file traverses.
     ``ingestion_job_id`` is the correlation id shared by every
-    enqueued envelope (mirrors the Functions ``batch_start`` shape so
-    operators can pivot between the two entry points by job id) and
-    is ``None`` when the container is empty.
+    enqueued envelope (so operators can trace one reprocess run by job
+    id) and is ``None`` when the container is empty.
     """
 
     ingestion_job_id: str | None = Field(
@@ -401,9 +475,98 @@ class EffectiveAdminConfig(BaseModel):
     )
 
 
+class AdminConfigChange(BaseModel):
+    """One runtime-config field a configuration change set or cleared.
+
+    `before` / `after` are the persisted override values; `None` means
+    the field had no override (it tracked the deployed default).
+    """
+
+    field: str = Field(description="Runtime config field that changed.")
+    before: str | int | float | bool | None = Field(
+        default=None,
+        description=(
+            "Override value before the change; null when the field tracked "
+            "the deployed default."
+        ),
+    )
+    after: str | int | float | bool | None = Field(
+        default=None,
+        description=(
+            "Override value after the change; null when the change cleared "
+            "the override."
+        ),
+    )
+
+
+class AdminActivityEntry(BaseModel):
+    """One admin action in the activity log.
+
+    Built from a stored admin audit row: configuration changes list the
+    fields they set or cleared in `changes`; document actions name the
+    document in `target` and carry the receipt the admin received in
+    `metadata`.
+    """
+
+    id: str = Field(description="Audit row id.")
+    created_at: str = Field(
+        description="ISO-8601 UTC timestamp when the action was recorded."
+    )
+    actor: str = Field(description="Entra object id of the admin who acted.")
+    actor_name: str = Field(
+        description=(
+            "Sign-in name of the admin; empty when none was recorded (no "
+            "sign-in in front of the app, or an entry written before names "
+            "were captured)."
+        ),
+    )
+    action: AdminAuditAction = Field(description="Admin action that was performed.")
+    target: str = Field(
+        description=(
+            "Document filename, URL, or source the action applied to; empty "
+            "for configuration changes and for reprocessing every document."
+        ),
+    )
+    changes: list[AdminConfigChange] = Field(
+        default_factory=list[AdminConfigChange],
+        description=(
+            "Fields a configuration change set or cleared, with old and new "
+            "values; empty for document actions."
+        ),
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Receipt of a document action, such as the deleted chunk count or "
+            "the number of documents queued; empty for configuration changes."
+        ),
+    )
+
+
+class AdminActivityResponse(BaseModel):
+    """Response shape for ``GET /api/admin/activity``.
+
+    `entries` is newest first. `total` is the number of entries in this
+    response (capped by the request's `limit`), surfaced as its own
+    field so a future paginated variant can extend without breaking
+    existing consumers.
+    """
+
+    entries: list[AdminActivityEntry] = Field(
+        default_factory=list[AdminActivityEntry],
+        description="Admin actions, newest first.",
+    )
+    total: int = Field(..., ge=0, description="Number of entries in this response.")
+
+
 __all__ = [
+    "ADMIN_ACTIVITY_DEFAULT_LIMIT",
+    "ADMIN_ACTIVITY_MAX_LIMIT",
     "APP_VERSION",
+    "AdminActivityEntry",
+    "AdminActivityResponse",
     "AdminConfig",
+    "AdminConfigChange",
     "AdminStatus",
     "ConfigSource",
     "DeleteDocumentResponse",

@@ -1,0 +1,381 @@
+/*
+ * The isometric office scene: wall and desk lettering, the props the
+ * choreography changes (pulled books, the draft on the assistant's
+ * desk, the research monitor, the circuit tree lights, notice-board
+ * medals), the night office and the spotlight on the assistant at work,
+ * all keyed off data attributes and animating only transform, opacity
+ * and colour. Brand colours come from the persona's office palette
+ * custom properties set on the office root; the size and spacing of
+ * persona lettering are set where it is drawn, so it can shrink to fit.
+ */
+
+.scene {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  user-select: none;
+}
+
+.clickable {
+  cursor: pointer;
+}
+
+/* --------------------------------------------------------- lettering */
+
+.signText {
+  font-weight: 700;
+  fill: #ffffff;
+}
+
+.signDark {
+  font-size: 8px;
+  font-weight: 700;
+  fill: var(--office-primary);
+  letter-spacing: 1.6px;
+}
+
+.shelfLetter {
+  font-weight: 800;
+  fill: #3e2a1d;
+}
+
+.shelfLabel {
+  font-weight: 700;
+  fill: #fff3d6;
+}
+
+.matText {
+  font-weight: 700;
+  fill: color-mix(in srgb, var(--office-primary-light) 25%, #ffffff);
+}
+
+.monitorText {
+  font-size: 5px;
+  fill: #203040;
+}
+
+.boardTitle {
+  font-size: 5px;
+  font-weight: 700;
+  fill: #ffffff;
+  letter-spacing: 0.5px;
+}
+
+.boardIcon {
+  font-size: 6.4px;
+}
+
+.boardNumber {
+  font-size: 7.6px;
+  font-weight: 800;
+  fill: #203040;
+}
+
+.boardLabel {
+  font-size: 2.8px;
+  font-weight: 700;
+  fill: #5b6b7a;
+}
+
+.wallName {
+  font-weight: 800;
+  fill: var(--office-primary);
+}
+
+.eomText {
+  font-size: 3.1px;
+  font-weight: 700;
+  fill: #ffffff;
+}
+
+.podText {
+  font-weight: 800;
+}
+
+.receptionText {
+  font-weight: 800;
+  fill: var(--office-primary);
+}
+
+.receptionSub {
+  fill: color-mix(in srgb, var(--office-primary-dark) 60%, #8a9aa4);
+}
+
+/* ----------------------------------------------------------- library */
+
+.book {
+  transition:
+    transform 0.5s ease,
+    opacity 0.35s ease 0.45s;
+}
+
+.book[data-pulled="true"] {
+  transform: translate(-6px, 8px);
+  opacity: 0;
+}
+
+.bookGlow {
+  fill: none;
+  stroke: #ffe08a;
+  stroke-width: 1.4;
+  opacity: 0;
+}
+
+.bookGlow[data-on="true"] {
+  animation: glow 1.4s ease-in-out infinite;
+}
+
+/* ---------------------------------------------- the assistant's desk */
+
+.deskPaper,
+.paperLine,
+.paperTab {
+  opacity: 0;
+  transition: opacity 0.25s;
+}
+
+.deskPaper[data-on="true"],
+.paperLine[data-on="true"],
+.paperTab[data-on="true"] {
+  opacity: 1;
+}
+
+/* --------------------------------------------------- research corner */
+
+.screen {
+  fill: #eaf7fa;
+}
+
+.caret {
+  opacity: 0;
+}
+
+.monitor[data-active="true"] .caret {
+  animation: caret 1s steps(1) infinite;
+}
+
+.results {
+  opacity: 0;
+  transition: opacity 0.4s;
+}
+
+.monitor[data-results="true"] .results {
+  opacity: 1;
+}
+
+.globe {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.monitor[data-active="true"] .globe {
+  animation: spin 2.4s linear infinite;
+}
+
+.laptopScreen {
+  fill: #24404d;
+  transition: fill 0.3s;
+}
+
+.laptopScreen[data-on="true"] {
+  fill: #3fd0de;
+}
+
+/* ------------------------------------------------ tree, notice board */
+
+.treeNode {
+  fill: #ffffff;
+  stroke: var(--office-primary);
+  stroke-width: 1.3;
+  transition: fill 0.3s;
+}
+
+.tree[data-lit="true"] .treeNode {
+  fill: #ffd66b;
+  stroke: #c99a1e;
+}
+
+.medal {
+  fill: #c9a97a;
+  stroke: #9c6b43;
+  stroke-width: 0.5;
+}
+
+.medal[data-on="true"] {
+  fill: #e8c25a;
+  stroke: #a7822a;
+}
+
+/* ------------------------------------------------- window and skyline */
+
+.silFar {
+  fill: #a8cdd4;
+}
+
+.silMid {
+  fill: #7fb0ba;
+}
+
+.silNear {
+  fill: #5e97a2;
+}
+
+.silStroke {
+  stroke: #7fb0ba;
+  stroke-width: 1;
+}
+
+.cityLight {
+  fill: #ffd66b;
+}
+
+.twinkle {
+  animation: twinkle 2.6s ease-in-out infinite;
+}
+
+.clouds {
+  animation: drift 40s linear infinite;
+}
+
+.scene[data-night="false"] .skyNight,
+.scene[data-night="false"] .cityLights,
+.scene[data-night="true"] .skyDay {
+  display: none;
+}
+
+.scene[data-night="true"] .silFar {
+  fill: #1d395b;
+}
+
+.scene[data-night="true"] .silMid {
+  fill: #16304e;
+}
+
+.scene[data-night="true"] .silNear {
+  fill: #102641;
+}
+
+.scene[data-night="true"] .silStroke {
+  stroke: #16304e;
+}
+
+/* ------------------------------------------------------- light layer */
+
+.fx {
+  pointer-events: none;
+}
+
+.sunbeam {
+  transition: opacity 0.8s;
+}
+
+.nightShade {
+  fill: #0a1a33;
+  opacity: 0;
+  mix-blend-mode: multiply;
+  transition: opacity 0.8s;
+}
+
+.glows {
+  opacity: 0;
+  mix-blend-mode: screen;
+  transition: opacity 0.8s;
+}
+
+.scene[data-night="true"] .sunbeam {
+  opacity: 0;
+}
+
+.scene[data-night="true"] .nightShade {
+  opacity: 0.5;
+}
+
+.scene[data-night="true"] .glows {
+  opacity: 0.9;
+}
+
+/* --------------------------------------------------------- spotlight */
+
+/* Opacity sits on the children, not the group, so the lights can screen-blend with the office below. */
+.spotlight {
+  pointer-events: none;
+}
+
+.spotShade,
+.spotLights {
+  opacity: 0;
+  transition: opacity 0.7s ease;
+}
+
+.spotLights {
+  mix-blend-mode: screen;
+}
+
+.spotlight[data-on="true"] .spotShade,
+.spotlight[data-on="true"] .spotLights {
+  opacity: 1;
+}
+
+/* The night office is already dim; keep some of it visible around the spotlight. */
+.scene[data-night="true"] .spotlight[data-on="true"] .spotShade {
+  opacity: 0.75;
+}
+
+/* By day the beam is enough; at night a halo keeps the assistant itself bright. */
+.spotHalo {
+  display: none;
+}
+
+.scene[data-night="true"] .spotHalo {
+  display: inline;
+}
+
+/* ------------------------------------------------------- keyframes */
+
+@keyframes glow {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes caret {
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes twinkle {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes drift {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-70px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scene *,
+  .scene *::before,
+  .scene *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

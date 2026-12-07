@@ -36,6 +36,7 @@ from backend.dependencies import (
     SearchProviderDep,
     SettingsDep,
     UserIdDep,
+    UserNameDep,
 )
 from backend.models.conversation import ConversationRequest, ConversationResponse
 from backend.core.agents.definitions import CWYD_AGENT
@@ -44,6 +45,7 @@ from backend.core.providers.orchestrators import registry as orchestrators_regis
 from backend.core.types import ChatRole
 from backend.services.admin import resolve_effective_config
 from backend.services.conversation import (
+    audit_blocked_input,
     collect_response,
     persist_turn,
     persisting_sse_stream,
@@ -87,6 +89,7 @@ async def conversation(
     credential: CredentialDep,
     db: DatabaseClientDep,
     user_id: UserIdDep,
+    user_name: UserNameDep,
     content_safety: ContentSafetyGuardDep,
     post_prompt: PostPromptValidatorDep,
     overrides: RuntimeOverridesDep,
@@ -162,24 +165,32 @@ async def conversation(
     # the during-the-wait narration with no per-orchestrator code.
     retrieval_hint = KB_SEARCH_NARRATION if search is not None else None
 
-    events = run_chat(
-        body.messages,
-        orchestrator=orchestrator,
-        content_safety=content_safety,
-        post_prompt=post_prompt,
-        retrieval_hint=retrieval_hint,
-    )
-
     # The turn's question is the latest user message -- the frontend
     # sends the running thread ending with the new user turn. Both
     # response modes persist the completed turn keyed by `user_id` (the
     # caller's principal id, or the anonymous default id when the header
     # is absent) so the history panel can replay it; a new thread is
     # titled with this question, a follow-up appends to
-    # `body.conversation_id`.
+    # `body.conversation_id`. It is also the text the safety guards
+    # screen, so a blocked turn records it in the user audit log.
     question = next(
         (m.content for m in reversed(body.messages) if m.role == ChatRole.USER),
         "",
+    )
+
+    events = audit_blocked_input(
+        run_chat(
+            body.messages,
+            orchestrator=orchestrator,
+            content_safety=content_safety,
+            post_prompt=post_prompt,
+            retrieval_hint=retrieval_hint,
+        ),
+        db=db,
+        user_id=user_id,
+        user_name=user_name,
+        conversation_id=body.conversation_id,
+        question=question,
     )
 
     if wants_sse(accept):

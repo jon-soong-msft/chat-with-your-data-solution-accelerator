@@ -111,7 +111,6 @@ SUMMARY_KEYS = (
     "AZURE_AI_SERVICES_ENDPOINT",
     "AZURE_AI_PROJECT_ENDPOINT",
     "AZURE_OPENAI_GPT_DEPLOYMENT",
-    "AZURE_OPENAI_REASONING_DEPLOYMENT",
     "AZURE_OPENAI_EMBEDDING_DEPLOYMENT",
     "AZURE_AI_SEARCH_ENDPOINT",
     "AZURE_COSMOS_ENDPOINT",
@@ -398,8 +397,8 @@ def _build_knowledge_base_seed(
     2. A knowledge base that references the knowledge source by name and
        lists the Azure OpenAI chat model used for query planning. The
        Foundry IQ knowledge base API only accepts chat models here (for
-       example gpt-4o-mini, gpt-4.1, gpt-5.1); o-series reasoning models
-       are rejected, so this is the chat deployment, not the reasoning one.
+       example gpt-4o-mini, gpt-4.1, gpt-5.6-sol); o-series reasoning
+       models are rejected, so this is the chat deployment.
 
     The shapes match the Azure AI Search ``knowledgesources`` /
     ``knowledgebases`` REST contract; the caller pins the api-version from
@@ -480,9 +479,9 @@ def _ensure_knowledge_base(*, dry_run: bool, client_factory=None) -> str:
 
     # The KB query-planning model lives on the Azure OpenAI account. Foundry
     # IQ knowledge bases only accept a chat model here (gpt-4o-mini, gpt-4.1,
-    # gpt-5.1, ...); o-series reasoning models are rejected with a 400, so the
-    # KB uses the chat deployment (AZURE_OPENAI_GPT_DEPLOYMENT), not the
-    # reasoning one. In this repo the deployment is named after its model
+    # gpt-5.6-sol, ...); o-series reasoning models are rejected with a 400, so
+    # the KB uses the chat deployment (AZURE_OPENAI_GPT_DEPLOYMENT). In this
+    # repo the deployment is named after its model
     # (Bicep wires the deployment and the model from the same `gptModelName`
     # param), so the deployment id doubles as the model name unless an operator
     # overrides it via AZURE_OPENAI_GPT_MODEL_NAME.

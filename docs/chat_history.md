@@ -1,7 +1,7 @@
 ---
 title: Chat history
 description: How Chat with Your Data stores and manages conversation history in Cosmos DB or PostgreSQL.
-ms.date: 2026-07-03
+ms.date: 2026-11-16
 ms.topic: concept
 ---
 
@@ -61,7 +61,7 @@ Users manage their own conversations from the panel.
 2. Find the conversation to remove.
 3. Select the delete control next to it and confirm.
 
-Deleting a conversation removes it and its messages from the database. Deleting history does not remove indexed documents; to manage documents, use the admin pages described in [Admin and configuration](admin.md).
+Deleting a conversation removes it and its messages from the database. The deletion itself is recorded in the user audit log: who deleted the conversation and when, its title, when it was created, and how many messages it had. See [Audit trail](admin.md#audit-trail). Deleting history does not remove indexed documents; to manage documents, use the admin pages described in [Admin and configuration](admin.md).
 
 ## Related documentation
 

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import {
   ChatProvider,
   useChat,
 } from "@/pages/chat/ChatContext";
 import { MessageList } from "@/pages/chat/components/MessageList";
 import type { ChatMessage } from "@/models/chat";
+import { PERSONA } from "@/persona/persona";
 
 // Capture every dispatchToast() call across the suite so error-toast
 // wiring can be asserted without standing up the real Fluent Toaster
@@ -61,6 +62,15 @@ function Seed({ messages }: { messages: ChatMessage[] }) {
   return null;
 }
 
+function ActiveCitationProbe() {
+  const { state } = useChat();
+  return (
+    <span data-testid="active-citation">
+      {state.activeCitation?.id ?? "none"}
+    </span>
+  );
+}
+
 describe("MessageList", () => {
   it("shows empty state when no messages", () => {
     render(
@@ -68,8 +78,32 @@ describe("MessageList", () => {
         <MessageList />
       </ChatProvider>,
     );
-    expect(screen.getByTestId("message-list-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("message-list-empty")).toHaveTextContent(
+      PERSONA.chat.emptyStateTitle,
+    );
+    expect(PERSONA.chat.emptyStateTitle).toContain(PERSONA.assistant.name);
+    const logo = screen.getByTestId("message-list-empty-logo");
+    expect(logo).toHaveAttribute("src", PERSONA.chat.heroImage);
+    expect(logo).toHaveAttribute("alt", PERSONA.chat.heroImageAlt);
+    expect(screen.getByText(PERSONA.chat.emptyStateSubtitle)).toBeInTheDocument();
     expect(screen.queryByTestId("message-list")).toBeNull();
+  });
+
+  it("shows suggestion cards in the empty state and queues the clicked one", () => {
+    function PendingProbe() {
+      const { state } = useChat();
+      return <span data-testid="pending">{state.pendingPrompt ?? "none"}</span>;
+    }
+    render(
+      <ChatProvider>
+        <MessageList />
+        <PendingProbe />
+      </ChatProvider>,
+    );
+    expect(screen.getByTestId("suggestion-cards")).toBeInTheDocument();
+    const question = PERSONA.chat.suggestedQuestions[0]!;
+    fireEvent.click(screen.getByTitle(question));
+    expect(screen.getByTestId("pending")).toHaveTextContent(question);
   });
 
   it("renders one <li> per message in dispatch order", () => {
@@ -108,7 +142,7 @@ describe("MessageList", () => {
 
     const disclaimer = screen.getByTestId("answer-disclaimer-2");
     expect(disclaimer.textContent).toBe(
-      "AI-generated content may be incorrect",
+      "AI-generated response. Please verify against the cited sources before use.",
     );
   });
 
@@ -701,6 +735,116 @@ describe("MessageList citation rendering", () => {
   });
 });
 
+describe("MessageList tool trace rendering", () => {
+  const tc1 = {
+    id: "call-1",
+    name: "web_search",
+    arguments: '{"q":"benefits"}',
+    elapsedMs: 450,
+    stepMs: 450,
+  };
+  const tc2 = {
+    id: "call-2",
+    name: "search_knowledge_base",
+    arguments: "",
+    elapsedMs: 900,
+    stepMs: 450,
+  };
+
+  function getDispatch(): (action: {
+    type: "add";
+    message: ChatMessage;
+  }) => void {
+    return (
+      Seed as unknown as {
+        _dispatch: (a: { type: "add"; message: ChatMessage }) => void;
+      }
+    )._dispatch;
+  }
+
+  it("renders the <ToolTracePanel> trigger for a finished assistant message with tool calls", () => {
+    const mWithToolCalls: ChatMessage = {
+      id: "t-msg",
+      role: "assistant",
+      content: "answer",
+      toolCalls: [tc1, tc2],
+    };
+    render(
+      <ChatProvider>
+        <Seed messages={[]} />
+        <MessageList />
+      </ChatProvider>,
+    );
+    act(() => {
+      getDispatch()({ type: "add", message: mWithToolCalls });
+    });
+
+    expect(screen.getByTestId("tool-trace-toggle-t-msg")).toBeInTheDocument();
+  });
+
+  it("shows the live pulsing indicator on the trigger while the assistant message is still streaming", () => {
+    const mStreamingWithToolCalls: ChatMessage = {
+      id: "t-stream",
+      role: "assistant",
+      content: "",
+      streaming: true,
+      toolCalls: [tc1],
+    };
+    render(
+      <ChatProvider>
+        <Seed messages={[]} />
+        <MessageList />
+      </ChatProvider>,
+    );
+    act(() => {
+      getDispatch()({ type: "add", message: mStreamingWithToolCalls });
+    });
+
+    expect(screen.getByTestId("tool-trace-toggle-t-stream")).toBeInTheDocument();
+    expect(screen.getByTestId("tool-trace-live-t-stream")).toBeInTheDocument();
+  });
+
+  it("does NOT render the <ToolTracePanel> trigger when toolCalls is empty or absent", () => {
+    const mNoToolCalls: ChatMessage = {
+      id: "t-empty",
+      role: "assistant",
+      content: "answer",
+      toolCalls: [],
+    };
+    render(
+      <ChatProvider>
+        <Seed messages={[]} />
+        <MessageList />
+      </ChatProvider>,
+    );
+    act(() => {
+      getDispatch()({ type: "add", message: mNoToolCalls });
+    });
+
+    expect(screen.queryByTestId("tool-trace-toggle-t-empty")).toBeNull();
+  });
+
+  it("does NOT render the <ToolTracePanel> trigger for user messages even when toolCalls are populated", () => {
+    const mUserWithToolCalls: ChatMessage = {
+      id: "t-user",
+      role: "user",
+      content: "question",
+      toolCalls: [tc1],
+    };
+    render(
+      <ChatProvider>
+        <Seed messages={[]} />
+        <MessageList />
+      </ChatProvider>,
+    );
+    act(() => {
+      getDispatch()({ type: "add", message: mUserWithToolCalls });
+    });
+
+    expect(screen.queryByTestId("tool-trace-toggle-t-user")).toBeNull();
+  });
+});
+
 describe("MessageList answer-token rendering", () => {
   const cit1 = {
     id: "doc-alpha",
@@ -730,7 +874,7 @@ describe("MessageList answer-token rendering", () => {
     )._dispatch;
   }
 
-  it("renders inline [docN] markers as superscripts, not literal text or clickable tokens", () => {
+  it("renders inline [docN] markers as superscript buttons that open the side panel, alongside the reference block", () => {
     const mWithTokens: ChatMessage = {
       id: "tok-1",
       role: "assistant",
@@ -740,6 +884,7 @@ describe("MessageList answer-token rendering", () => {
     render(
       <ChatProvider>
         <Seed messages={[]} />
+        <ActiveCitationProbe />
         <MessageList />
       </ChatProvider>,
     );
@@ -747,19 +892,26 @@ describe("MessageList answer-token rendering", () => {
       getDispatch()({ type: "add", message: mWithTokens });
     });
 
-    // Superscripts are visual-only: no clickable inline token buttons.
     expect(screen.queryByTestId("answer-token-tok-1-1")).toBeNull();
     expect(screen.queryByTestId("answer-token-tok-1-2")).toBeNull();
     const bubble = screen.getByTestId("message-tok-1");
     // The markers are rewritten, so the literal [docN] text is gone.
     expect(bubble.textContent).not.toContain("[doc1]");
     expect(bubble.textContent).not.toContain("[doc2]");
-    // …and render as <sup> superscript numbers instead.
+    // …and render as clickable superscript [K] buttons instead.
     const supText = Array.from(bubble.querySelectorAll("sup")).map(
       (s) => s.textContent,
     );
-    expect(supText).toContain("1");
-    expect(supText).toContain("2");
+    expect(supText).toEqual(["[1]", "[2]"]);
+    const button2 = within(bubble).getByTestId("inline-citation-2");
+    expect(button2).toHaveAttribute("role", "button");
+    expect(button2).toHaveAttribute("title", "Beta");
+    // Clicking a superscript opens the source detail side panel.
+    expect(screen.getByTestId("active-citation")).toHaveTextContent("none");
+    fireEvent.click(button2);
+    expect(screen.getByTestId("active-citation")).toHaveTextContent("doc-beta");
+    // The reference block under the answer stays alongside the inline links.
+    expect(screen.getByTestId("citation-panel-tok-1")).toBeInTheDocument();
   });
 
   it("does NOT tokenize user message content", () => {
@@ -806,7 +958,7 @@ describe("MessageList answer-token rendering", () => {
     );
   });
 
-  it("numbers the reference chips to match the renumbered answer superscripts", () => {
+  it("numbers the inline citation links and reference chips in first-appearance order", () => {
     const mOutOfOrder: ChatMessage = {
       id: "c-order",
       role: "assistant",
@@ -823,28 +975,27 @@ describe("MessageList answer-token rendering", () => {
       getDispatch()({ type: "add", message: mOutOfOrder });
     });
 
-    // Open the reference block so the chips are easy to read.
-    fireEvent.click(screen.getByTestId("citations-toggle-c-order"));
+    // [doc2] is cited first, so doc-beta becomes [1] and doc-alpha
+    // (cited via [doc1] second) becomes [2] -- numbering follows
+    // first-appearance order, not the original [docN] index.
+    const bubble = screen.getByTestId("message-c-order");
+    const supText = Array.from(bubble.querySelectorAll("sup")).map(
+      (s) => s.textContent,
+    );
+    expect(supText).toEqual(["[1]", "[2]"]);
+    const first = within(bubble).getByTestId("inline-citation-1");
+    expect(first).toHaveAttribute("title", "Beta");
+    const second = within(bubble).getByTestId("inline-citation-2");
+    expect(second).toHaveAttribute("title", "Alpha");
 
-    // [doc2] is cited first, so doc-beta becomes reference 1 and
-    // doc-alpha (cited via [doc1] second) becomes reference 2 -- the
-    // chip numbers follow first-appearance order, not the original
-    // [docN] index.
+    // The reference chips use the same numbering as the inline links.
+    fireEvent.click(screen.getByTestId("citations-toggle-c-order"));
     const chipBeta = screen.getByTestId("citation-c-order-doc-beta");
     expect(chipBeta).toHaveTextContent("1");
     expect(chipBeta).toHaveTextContent("Beta");
     const chipAlpha = screen.getByTestId("citation-c-order-doc-alpha");
     expect(chipAlpha).toHaveTextContent("2");
     expect(chipAlpha).toHaveTextContent("Alpha");
-
-    // The answer bubble's superscripts run 1,2 in document order, so
-    // the first-cited source (doc-beta = reference 1) lines up with the
-    // first superscript.
-    const bubble = screen.getByTestId("message-c-order");
-    const supText = Array.from(bubble.querySelectorAll("sup")).map(
-      (s) => s.textContent,
-    );
-    expect(supText).toEqual(["1", "2"]);
   });
 });
 

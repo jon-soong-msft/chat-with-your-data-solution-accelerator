@@ -96,6 +96,10 @@ def test_history_routes_declare_error_codes() -> None:
 
 def test_admin_routes_declare_error_codes() -> None:
     paths = _spec_for(admin_router.router)["paths"]
+    # The router-level Admin role gate documents 401/403 on every route.
+    for path_item in paths.values():
+        for op in path_item.values():
+            assert {"401", "403"} <= set(op["responses"])
     assert "422" in paths["/api/admin/config"]["patch"]["responses"]
     assert "503" in paths["/api/admin/documents"]["get"]["responses"]
     delete_doc = paths["/api/admin/documents/{source}"]["delete"]

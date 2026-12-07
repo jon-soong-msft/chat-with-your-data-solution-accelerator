@@ -160,6 +160,21 @@ def citations_from_annotations(
 # the answer text; the langgraph path emits [docN] markers instead.
 _KB_MARKER_RE = re.compile(r"【[\d:]+†[^】]+】")
 
+# Inline web-search citation, e.g. ``([learn.microsoft.com](https://...))``: the
+# Responses API web search tool cites a source as a markdown link (optionally
+# wrapped in parentheses) and attributes it with a ``url_citation`` annotation
+# whose text span covers that link.
+_WEB_LINK_MARKER_RE = re.compile(r"\(?\[[^\]\n]*\]\([^)\s]+\)\)?")
+
+
+def _is_web_url(value: str) -> bool:
+    return value.startswith("https://") or value.startswith("http://")
+
+
+def _web_link_pattern(url: str) -> re.Pattern[str]:
+    """Match a markdown link (optionally parenthesised) targeting ``url``."""
+    return re.compile(r"\(?\[[^\]\n]*\]\(" + re.escape(url) + r"\)\)?")
+
 
 def _region_bounds(region: object) -> tuple[int, int] | None:
     """Return a span's ``(start, end)`` if the region is a well-formed mapping.
@@ -180,9 +195,9 @@ def _region_bounds(region: object) -> tuple[int, int] | None:
 
 
 def normalize_kb_citations(
-    answer: str, citations: Sequence[Citation]
+    answer: str, citations: Sequence[Citation], *, start: int = 1
 ) -> tuple[str, list[Citation]]:
-    """Rewrite native KB citation markers to the shared ``[docN]`` shape.
+    """Rewrite native KB and web citation markers to the shared ``[docN]`` shape.
 
     The ``agent_framework`` path grounds through the server-side Foundry IQ
     Knowledge Base, whose model emits native ``【N:M†source】`` markers inline in
@@ -194,21 +209,33 @@ def normalize_kb_citations(
 
     Mapping is **offset-anchored**, not parsed from ``N:M`` (whose ``M`` is the
     KB's internal source index, not the citation order). Each citation is
-    renumbered to its 1-based position (``[doc1]``, ``[doc2]`` ...); every
+    renumbered to its position counting from ``start`` (``[doc1]``,
+    ``[doc2]`` ...); every
     native marker the SDK attributed to it via
     ``metadata["annotated_regions"]`` is rewritten to that ``[docN]``. Any
     residual native marker the SDK left unattributed is stripped so it never
     reaches the UI.
+
+    Web search citations (``http(s)`` ``url``) are cited inline as markdown
+    links rather than native markers. The attributed span is rewritten to
+    ``[docN]`` when it is a markdown link; any remaining markdown link that
+    targets the citation's URL is rewritten too, so the inline marker
+    survives offset drift. ``start`` lets a caller number these after
+    citations it already emitted (the pgvector app-side ``[docN]`` block).
 
     Title and snippet recovery is a separate concern: the raw ``mcp://`` id is
     left on ``title`` / ``url`` / ``snippet`` here, so a caller that needs a
     friendly filename resolves it downstream.
     """
     marker_to_label: dict[str, str] = {}
+    url_to_label: dict[str, str] = {}
     renumbered: list[Citation] = []
 
-    for index, citation in enumerate(citations, start=1):
+    for index, citation in enumerate(citations, start=start):
         label = doc_marker(index)
+        is_web = _is_web_url(citation.url)
+        if is_web:
+            url_to_label.setdefault(citation.url, label)
         raw_regions = citation.metadata.get("annotated_regions")
         regions: list[object] = []
         if isinstance(raw_regions, list):
@@ -219,15 +246,19 @@ def normalize_kb_citations(
             bounds = _region_bounds(region)
             if bounds is None:
                 continue
-            start, end = bounds
-            marker = answer[start:end]
+            span_start, span_end = bounds
+            marker = answer[span_start:span_end]
             if _KB_MARKER_RE.fullmatch(marker):
                 marker_to_label.setdefault(marker, label)
+            elif is_web and _WEB_LINK_MARKER_RE.fullmatch(marker.strip()):
+                marker_to_label.setdefault(marker.strip(), label)
         renumbered.append(citation.model_copy(update={"id": label}))
 
     normalized = answer
     for marker, label in marker_to_label.items():
         normalized = normalized.replace(marker, label)
+    for url, label in url_to_label.items():
+        normalized = _web_link_pattern(url).sub(label, normalized)
     normalized = _KB_MARKER_RE.sub("", normalized)
     return normalized, renumbered
 

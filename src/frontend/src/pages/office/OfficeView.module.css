@@ -1,0 +1,221 @@
+/*
+ * Office view layout: the office stage beside the chat drawer, whose
+ * width the user sets by dragging its left edge. The stage is a size
+ * container so the scene frame keeps the scene's aspect ratio and fits
+ * either way; overlays are placed in percent of that frame. On narrow
+ * screens the stage becomes a strip above the drawer.
+ */
+
+.office {
+  --drawer-width: 0px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--drawer-width);
+  grid-template-rows: minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  transition: grid-template-columns 0.35s ease;
+}
+
+/* The user's width (--drawer-size), never squeezing the stage below --stage-min. */
+.office[data-drawer-open="true"] {
+  --drawer-width: max(var(--drawer-min, 320px), min(var(--drawer-size, 400px), calc(100% - var(--stage-min, 320px))));
+}
+
+.office[data-resizing="true"] {
+  transition: none;
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* ------------------------------------------------------------ stage */
+
+.stage {
+  position: relative;
+  container-type: size;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 50% 35%, #ffffff 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(180deg, #dff0f2 0%, #eef7f7 100%);
+}
+
+.stage[data-night="true"] {
+  background:
+    radial-gradient(ellipse at 50% 35%, #1a3b47 0%, rgba(26, 59, 71, 0) 60%),
+    linear-gradient(180deg, #0b1d27 0%, #10252e 100%);
+}
+
+.frame {
+  position: relative;
+  aspect-ratio: var(--office-aspect);
+  width: min(100cqw, 100cqh * var(--office-aspect));
+}
+
+.chatTab {
+  position: absolute;
+  right: 14px;
+  top: 12px;
+  z-index: 2;
+}
+
+.narration {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  z-index: 2;
+  max-width: 80%;
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--office-primary-dark) 88%, transparent);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.narration:empty {
+  display: none;
+}
+
+/* ----------------------------------------------------------- drawer */
+
+.drawer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--colorNeutralStroke2);
+  background: var(--colorNeutralBackground1);
+}
+
+.drawer[data-open="false"] {
+  visibility: hidden;
+}
+
+/* Drag handle on the drawer's left edge; a brand-coloured line shows while it is in use. */
+.resizeHandle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.resizeHandle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.resizeHandle:hover::after,
+.resizeHandle:focus-visible::after,
+.office[data-resizing="true"] .resizeHandle::after {
+  background: var(--colorBrandStroke1);
+}
+
+.drawerHead {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--spacingHorizontalM);
+  padding: var(--spacingVerticalS) var(--spacingHorizontalM);
+  border-bottom: 1px solid var(--colorNeutralStroke2);
+}
+
+.drawerAvatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 2px solid var(--colorBrandStroke1);
+  background: #ffffff;
+  object-fit: contain;
+}
+
+.drawerWho {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.drawerName {
+  font-weight: var(--fontWeightSemibold);
+  color: var(--colorNeutralForeground1);
+}
+
+.drawerStatus {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fontSizeBase200);
+  color: var(--colorNeutralForeground3);
+}
+
+.statusDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2fbf71;
+}
+
+.drawerStatus[data-busy="true"] .statusDot {
+  background: #e9b949;
+}
+
+.drawerBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  container-type: size;
+  padding: var(--spacingVerticalM) var(--spacingHorizontalM);
+}
+
+.drawerComposer {
+  flex: 0 0 auto;
+  padding: var(--spacingVerticalS) var(--spacingHorizontalM) var(--spacingVerticalM);
+  border-top: 1px solid var(--colorNeutralStroke2);
+}
+
+@media (max-width: 900px) {
+  .office[data-drawer-open="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(140px, 36%) minmax(0, 1fr);
+  }
+
+  .office[data-drawer-open="true"] .drawer {
+    border-left: none;
+    border-top: 1px solid var(--colorNeutralStroke2);
+  }
+
+  .office[data-drawer-open="false"] .drawer {
+    display: none;
+  }
+
+  .resizeHandle {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .office {
+    transition: none;
+  }
+}

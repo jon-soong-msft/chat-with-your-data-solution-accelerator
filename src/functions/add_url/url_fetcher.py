@@ -1,29 +1,26 @@
-"""URL fetcher for the ``add_url`` blueprint.
+"""URL fetcher for admin URL ingestion.
 
-``add_url`` is the HTTP-triggered counterpart to ``batch_push``:
-operators POST a URL, the blueprint downloads the page bytes, and
-the same parse / chunk / embed / push pipeline runs against the
-fetched payload. This module owns only the download call; the
-HTTP trigger (``blueprint.py``) and the orchestrating handler
-(``handler.py``) compose the pipeline around it.
+The backend's admin URL route
+(:func:`backend.services.ingestion.ingest_url`) calls :func:`fetch_url`
+in-process to download the page bytes, stores them as a blob, and
+queues the blob for the same parse / chunk / embed / push pipeline
+``batch_push`` runs for uploaded files. This module owns only the
+download call.
 
 Why bytes (not a stream): matches the
-:func:`functions.batch_push.blob_fetcher.download_blob` contract so
-``add_url_handler`` and ``batch_push_handler`` can share the same
-parser / embedder wiring without conditional buffering. Pages
-ingested through ``add_url`` are HTML / PDF / text in the same
-size class as blob ingestion (tens of MB at most); full
-materialization keeps the pipeline composition simple.
+:func:`functions.batch_push.blob_fetcher.download_blob` contract so a
+fetched page flows through the same parser / embedder wiring as a
+blob without conditional buffering. Pages ingested by URL are HTML /
+PDF / text in the same size class as blob ingestion (tens of MB at
+most); full materialization keeps the pipeline composition simple.
 
 Hard Rule #14 (SDK boundary resilience) -- the httpx call is
 wrapped in a narrow ``except httpx.HTTPError`` (umbrella for
 ``ConnectError``, ``TimeoutException``, ``HTTPStatusError``,
 ``ReadError``, etc.) with structured ``logger.exception`` extras
-(``operation``, ``provider``, ``url``) then re-raised so the
-HTTP trigger's ``@map_function_exceptions("add_url")`` decorator
-can translate the failure into the right ``HttpResponse``
-status (502 for SDK errors per the policy in
-[v2/docs/exception_handling_policy.md] §"Functions blueprints").
+(``operation``, ``provider``, ``url``) then re-raised so the caller
+can translate the failure into the right HTTP status (the backend's
+app-level handlers return a sanitised 502).
 """
 
 import ipaddress
@@ -96,7 +93,7 @@ async def fetch_url(
 
     Caller may inject an ``httpx.AsyncClient`` (mirrors the DI
     contract of :func:`functions.batch_push.blob_fetcher.download_blob`,
-    the trigger owns the client lifecycle when it wants connection
+    the caller owns the client lifecycle when it wants connection
     reuse across multiple URLs). When ``client`` is ``None`` the
     helper constructs a per-call client with ``follow_redirects=False``
     and the documented default timeout, then closes it on exit.
@@ -109,10 +106,8 @@ async def fetch_url(
         httpx.HTTPError: any httpx-family error (``ConnectError``,
             ``TimeoutException``, ``HTTPStatusError`` from
             ``raise_for_status``, etc.). Logged at ERROR with
-            ``operation="fetch_url"`` then re-raised so the
-            ``add_url`` HTTP trigger's
-            ``@map_function_exceptions("add_url")`` decorator can
-            translate it into a 502 response.
+            ``operation="fetch_url"`` then re-raised so the caller
+            can translate it into a 502 response.
     """
     _validate_public_http_url(url)
     # A descriptive User-Agent is required by many sites (e.g. Wikipedia

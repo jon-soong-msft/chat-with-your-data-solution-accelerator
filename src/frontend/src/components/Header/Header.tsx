@@ -1,22 +1,22 @@
 /**
  * Coral Header. Mirrors the reference architecture's
  * `commonComponents/components/Header/Header.tsx`:
- *   - Left brand: a clickable <Avatar shape="square" color="neutral">
- *     wrapping the multi-agent brand mark that navigates back to the
- *     home / chat view, followed by a "<title> | <subtitle>" label row.
+ *   - Left brand: a clickable 28px square brand logo image (the
+ *     persona's `branding.logo`) that navigates back to the home / chat
+ *     view, followed by a "<title> | <subtitle>" label row.
  *   - Right tools: <HeaderTools> -- Fluent <Toolbar> with new-chat, a
- *     gated admin entry, history toggle, theme toggle. The admin pages
+ *     gated admin entry, history toggle, office-view toggle, theme
+ *     toggle. The admin pages
  *     are reached solely through that gated admin entry, so a non-admin
  *     session never sees a dead-end link.
  *
  * The accessible name "app-header" testid is preserved verbatim.
  */
-import { Avatar } from "@fluentui/react-components";
 import { type JSX } from "react";
 import type { UserInfo } from "@/models/auth";
 import type { Section } from "@/models/sections";
+import { PERSONA } from "@/persona/persona";
 import { HeaderTools } from "./HeaderTools";
-import { MultiAgentLogo } from "./MultiAgentLogo";
 import styles from "./Header.module.css";
 
 export type AppView = Section;
@@ -31,6 +31,9 @@ export interface HeaderProps {
   adminAvailable?: boolean | null;
   onOpenAdmin?: () => void;
   userInfo?: UserInfo | null;
+  /** The chat page shows the office view. */
+  officeView?: boolean;
+  onToggleOfficeView?: () => void;
 }
 
 const DEFAULT_SUBTITLE = "Solution Accelerator";
@@ -45,6 +48,8 @@ export function Header({
   adminAvailable,
   onOpenAdmin,
   userInfo,
+  officeView,
+  onToggleOfficeView,
 }: HeaderProps): JSX.Element {
   return (
     <header className={styles.header} data-testid="app-header">
@@ -57,11 +62,13 @@ export function Header({
           title="Home"
           data-testid="header-home"
         >
-          <Avatar
-            shape="square"
-            color="neutral"
-            icon={<MultiAgentLogo size={20} />}
-            size={28}
+          <img
+            src={PERSONA.branding.logo}
+            alt=""
+            width={28}
+            height={28}
+            className={styles.logo}
+            data-testid="header-logo"
           />
         </button>
         <div className={styles.titleStack}>
@@ -83,6 +90,8 @@ export function Header({
         adminAvailable={adminAvailable ?? null}
         userInfo={userInfo ?? null}
         {...(onOpenAdmin !== undefined ? { onOpenAdmin } : {})}
+        {...(officeView !== undefined ? { officeView } : {})}
+        {...(onToggleOfficeView !== undefined ? { onToggleOfficeView } : {})}
       />
     </header>
   );

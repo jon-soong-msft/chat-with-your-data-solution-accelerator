@@ -98,6 +98,20 @@ export function setUserId(userId: string | null): void {
 }
 
 /**
+ * Sign the current user out of Easy Auth. Navigates the browser (full
+ * page load, not a `fetch`) to the platform's `/.auth/logout` endpoint on
+ * the SPA's own origin, which clears the Easy Auth session cookie and
+ * redirects back to `/` -- `RedirectToLoginPage` then sends the next
+ * request straight back to the Microsoft login page. Only meaningful when
+ * a real Easy Auth session exists, so callers gate this behind a
+ * resolved `userInfo` (see `<HeaderTools>`); local dev / Easy Auth
+ * disabled has no `/.auth/logout` to call.
+ */
+export function signOut(): void {
+  window.location.href = "/.auth/logout?post_logout_redirect_uri=/";
+}
+
+/**
  * Build the per-user identity header every API client spreads onto its
  * request: `{ "x-ms-client-principal-id": <resolved id> }`. The single
  * source of the forwarded principal id -- clients never assemble it inline.

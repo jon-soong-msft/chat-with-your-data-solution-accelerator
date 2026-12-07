@@ -20,8 +20,16 @@ RUN uv sync --frozen --no-install-project || uv sync --no-install-project
 
 COPY src /app/src
 
+# Persona packages (personas/README.md): the backend reads the selected
+# persona's prompt profile at startup. CWYD_PERSONA picks the package; the
+# postprovision image build passes the azd environment's value.
+COPY personas /app/personas
+ARG CWYD_PERSONA=default
+
 ENV PATH="/opt/venv/bin:$PATH" \
-    PYTHONPATH="/app/src"
+    PYTHONPATH="/app/src" \
+    CWYD_PERSONA=${CWYD_PERSONA} \
+    CWYD_PERSONAS_DIR="/app/personas"
 
 EXPOSE 8000
 

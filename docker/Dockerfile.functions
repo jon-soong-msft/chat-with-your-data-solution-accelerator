@@ -37,9 +37,15 @@ COPY src/functions/add_url      ./functions/add_url
 COPY src/functions/batch_push   ./functions/batch_push
 COPY src/functions/batch_start  ./functions/batch_start
 COPY src/functions/blob_event   ./functions/blob_event
-COPY src/functions/search_skill ./functions/search_skill
 COPY src/functions/core         ./functions/core
 RUN printf '"""Azure Functions ingestion blueprints package."""\n' > ./functions/__init__.py
 
 # Shared backend tree so the blueprints' `from backend.core...` imports resolve.
 COPY src/backend ./backend
+
+# The backend tree loads the selected persona package at import
+# (personas/README.md), so the packages ship alongside it.
+COPY personas ./personas
+ARG CWYD_PERSONA=default
+ENV CWYD_PERSONA=${CWYD_PERSONA} \
+    CWYD_PERSONAS_DIR=/home/site/wwwroot/personas

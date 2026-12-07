@@ -1,53 +1,50 @@
-# Deleting Resources After a Failed Deployment in Azure Portal
+# Deleting resources after a failed deployment
 
-If your deployment fails and you need to clean up the resources manually, follow these steps in the Azure Portal.
+If you deployed with `azd`, run `azd down --purge` from the repository root to remove every resource this
+accelerator created and purge the soft-deleted Azure AI accounts. The manual steps below are for cleaning up a failed
+or partial deployment where `azd down` can't complete.
 
-If you deployed with `azd`, run `azd down` from the repository root to remove every resource this accelerator created. The manual portal steps below are for cleaning up a failed or partial deployment where `azd down` cannot complete.
+## 1. Delete the resource group
 
----
+1. Open the [Azure portal](https://portal.azure.com/) and sign in.
+2. Search for **Resource groups** and open the resource group of the failed deployment
+   (`azd env get-value AZURE_RESOURCE_GROUP` prints its name).
+3. Select **Delete resource group**, type the resource group name to confirm, and select **Delete**.
 
-## **1. Navigate to the Azure Portal**
-1. Open [Azure Portal](https://portal.azure.com/).
-2. Sign in with your Azure account.
+Deleting the resource group removes every resource in it. Container Apps also creates a managed
+`<RESOURCE_GROUP>-infra` group for the environment's load balancer, which is removed with the environment.
 
----
+With the Azure CLI:
 
-## **2. Find the Resource Group**
-1. In the search bar at the top, type **"Resource groups"** and select it.
-2. Locate the **resource group** associated with the failed deployment.
+```shell
+az group delete --name <RESOURCE_GROUP> --yes
+```
 
-![Resource Groups](./images/resourcegroup.png)
+## 2. Purge soft-deleted Azure AI accounts
 
-![Resource Groups](./images/resource-groups.png)
+Azure AI Foundry, Content Safety and Speech accounts are soft-deleted for 48 hours, and a soft-deleted account keeps
+its name and model quota. Purge them so a new deployment can reuse both:
 
----
+```shell
+az cognitiveservices account list-deleted --query "[].{name:name, location:location}" -o table
+az cognitiveservices account purge --name <ACCOUNT_NAME> --resource-group <RESOURCE_GROUP> --location <REGION>
+```
 
-## **3. Delete the Resource Group**
-1. Click on the **resource group name** to open it.
-2. Click the **Delete resource group** button at the top.
+## 3. Delete the tenant objects
 
-![Delete Resource Group](./images/DeleteRG.png)
+`azd up` creates objects in Microsoft Entra ID and Teams that aren't in the resource group:
 
-3. Type the resource group name in the confirmation box and click **Delete**.
+- The sign-in app registration (`AZURE_EASY_AUTH_CLIENT_ID`):
+  `az ad app delete --id <AZURE_EASY_AUTH_CLIENT_ID>`.
+- With the Microsoft 365 agent, its Teams app in your org app catalog. Remove it in the Teams admin center under
+  **Teams apps > Manage apps**.
 
-📌 **Note:** Deleting a resource group will remove all resources inside it.
+## 4. Delete individual resources (if needed)
 
----
+To keep the resource group and delete only some resources, open the resource group, select the resources, and select
+**Delete**. If a resource fails to delete, check its **Locks** and remove the lock first.
 
-## **4. Delete Individual Resources (If Needed)**
-If you don’t want to delete the entire resource group, follow these steps:
+## 5. Verify deletion
 
-1. Open **Azure Portal** and go to the **Resource groups** section.
-2. Click on the specific **resource group**.
-3. Select the **resource** you want to delete (for example, a Container App, Storage account, or Azure AI Search service).
-4. Click **Delete** at the top.
-
-![Delete Individual Resource](./images/deleteservices.png)
-
----
-
-## **5. Verify Deletion**
-- After a few minutes, refresh the **Resource groups** page.
-- Ensure the deleted resource or group no longer appears.
-
-📌 **Tip:** If a resource fails to delete, check if it's **locked** under the **Locks** section and remove the lock.
+After a few minutes, refresh the **Resource groups** page and confirm the group, or the resources you deleted, no
+longer appear.

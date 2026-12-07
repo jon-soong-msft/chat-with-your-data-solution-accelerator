@@ -29,12 +29,15 @@ from backend.core.pipelines import chat as chat_pipeline
 from backend.core.providers.orchestrators import registry as orchestrators_registry
 from backend.core.providers.orchestrators.base import OrchestratorBase
 from backend.core.settings import Environment
+from backend.core.tools.content_safety import ContentSafetyVerdict
 from backend.core.types import (
     ChatMessage,
     Conversation,
     MessageRecord,
     OrchestratorEvent,
     RuntimeConfig,
+    UserAuditAction,
+    UserAuditEntry,
 )
 from backend.routers import conversation as conv_module
 
@@ -1128,3 +1131,65 @@ async def test_persisted_turn_is_keyed_by_easy_auth_principal_header(
     assert resp.status_code == 200
     assert recorder.created == [(principal_id, "q")]
     assert all(uid == principal_id for (_cid, uid, _m) in recorder.added)
+
+
+# ---------------------------------------------------------------------------
+# Blocked input is recorded in the user audit log
+# ---------------------------------------------------------------------------
+
+
+class _FlaggingGuard:
+    """Content-safety stand-in that blocks every message."""
+
+    async def screen(self, text: str) -> ContentSafetyVerdict:
+        return ContentSafetyVerdict(flagged=True, triggered=["Hate"])
+
+
+class _AuditRecordingDatabaseClient(_RecordingDatabaseClient):
+    """`_RecordingDatabaseClient` that also captures user audit rows."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.user_audits: list[UserAuditEntry] = []
+
+    async def write_user_audit(self, entry: UserAuditEntry) -> None:
+        self.user_audits.append(entry)
+
+
+async def test_blocked_input_is_recorded_in_user_audit_log(app_with_fakes) -> None:
+    """A message the content-safety guard blocks is audited -- who sent
+    it, in which chat, the message itself, and the flagged categories --
+    while the turn is still never persisted to chat history."""
+    recorder = _AuditRecordingDatabaseClient()
+    app_with_fakes.dependency_overrides[get_database_client] = lambda: recorder
+    app_with_fakes.dependency_overrides[get_content_safety_guard] = (
+        lambda: _FlaggingGuard()
+    )
+    _FakeOrchestrator.scripted = [
+        OrchestratorEvent(channel="answer", content="never sent"),
+    ]
+
+    async with _client(app_with_fakes) as client:
+        resp = await client.post(
+            "/api/conversation",
+            json={
+                "messages": [{"role": "user", "content": "something hateful"}],
+                "conversation_id": "c-7",
+            },
+            headers={
+                "Accept": "text/event-stream",
+                "x-ms-client-principal-name": "user@contoso.example",
+            },
+        )
+
+    assert resp.status_code == 200
+    assert "event: error" in resp.text
+    assert len(recorder.user_audits) == 1
+    entry = recorder.user_audits[0]
+    assert entry.action is UserAuditAction.BLOCKED_INPUT
+    assert entry.user_id == "00000000-0000-0000-0000-000000000000"
+    assert entry.user_name == "user@contoso.example"
+    assert entry.conversation_id == "c-7"
+    assert entry.content == "something hateful"
+    assert entry.metadata == {"code": "content_safety", "triggered": ["Hate"]}
+    assert recorder.added == []

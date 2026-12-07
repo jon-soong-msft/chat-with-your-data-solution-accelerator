@@ -1,8 +1,12 @@
 # Frontend image, single-runtime production image.
 #
-# One runtime per container (uvicorn serves the built assets). The
-# frontend-only profile boots independently with zero backend connectivity;
-# VITE_BACKEND_URL is baked at build time. No nginx or reverse proxy.
+# One runtime per container (uvicorn serves the built assets and reverse-
+# proxies /api/* to the backend Container App -- see frontend_app.py's
+# `proxy_backend`; no nginx or sidecar, httpx does the proxying in-process).
+# The frontend-only profile still boots independently with zero backend
+# connectivity -- the proxy 503s on /api/* calls when BACKEND_API_URL is
+# unset rather than failing to start. VITE_BACKEND_URL is baked at build
+# time for local dev only (see docs/LocalDevelopmentSetup.md).
 #
 # Stages:
 #   - dev:   Vite dev server with HMR, used by docker-compose.dev.yml
@@ -19,8 +23,15 @@
 FROM node:20-alpine AS dev
 WORKDIR /app
 COPY src/frontend/package.json ./
-RUN npm install
+# npm 10 (bundled with node:20) crashes in arborist #loadPeerSet on this dependency set.
+RUN npm install -g npm@11.6.1 && npm install
 COPY src/frontend ./
+# Persona packages (personas/README.md); CWYD_PERSONA picks the one the dev
+# server serves. docker-compose.dev.yml mounts ../personas over this copy.
+ARG CWYD_PERSONA=default
+ENV CWYD_PERSONA=${CWYD_PERSONA} \
+    CWYD_PERSONAS_DIR=/personas
+COPY personas /personas
 EXPOSE 5173
 CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"]
 
@@ -33,8 +44,16 @@ CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"]
 FROM node:20-alpine AS build
 WORKDIR /app
 COPY src/frontend/package.json ./
-RUN npm install
+# npm 10 (bundled with node:20) crashes in arborist #loadPeerSet on this dependency set.
+RUN npm install -g npm@11.6.1 && npm install
 COPY src/frontend ./
+# The persona package baked into the build: names, colours, images and copy
+# (personas/README.md). `tsc` type-checks against personas/default, so the
+# whole personas/ tree is copied; Vite bundles the CWYD_PERSONA one.
+ARG CWYD_PERSONA=default
+ENV CWYD_PERSONA=${CWYD_PERSONA} \
+    CWYD_PERSONAS_DIR=/personas
+COPY personas /personas
 ARG VITE_BACKEND_URL=""
 ENV VITE_BACKEND_URL=${VITE_BACKEND_URL}
 RUN npm run build
@@ -44,7 +63,7 @@ FROM python:3.11-slim AS prod
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 WORKDIR /usr/src/app
-RUN pip install --no-cache-dir uvicorn fastapi
+RUN pip install --no-cache-dir uvicorn fastapi httpx
 # Static assets from the build stage; small ASGI app serves them.
 COPY --from=build /app/dist /usr/src/app/dist
 COPY src/frontend/frontend_app.py /usr/src/app/frontend_app.py

@@ -15,34 +15,25 @@
       "value": "${AZURE_AI_SERVICE_LOCATION}"
     },
     "databaseType": {
-      "value": "${DATABASE_TYPE=postgresql}"
+      "value": "${DATABASE_TYPE=cosmosdb}"
     },
     "ingestionTrigger": {
       "value": "${INGESTION_TRIGGER=direct_enqueue}"
     },
+    "webSearchAllowedDomains": {
+      "value": "${CWYD_WEB_SEARCH_ALLOWED_DOMAINS=}"
+    },
     "gptModelName": {
-      "value": "${AZURE_GPT_MODEL_NAME=gpt-5.4-mini}"
+      "value": "${AZURE_GPT_MODEL_NAME=gpt-5.6-sol}"
     },
     "gptModelVersion": {
-      "value": "${AZURE_GPT_MODEL_VERSION=2026-03-17}"
+      "value": "${AZURE_GPT_MODEL_VERSION=2026-07-09}"
     },
     "gptModelDeploymentType": {
       "value": "${AZURE_GPT_MODEL_DEPLOYMENT_TYPE=GlobalStandard}"
     },
     "gptModelCapacity": {
       "value": "${AZURE_GPT_MODEL_CAPACITY=50}"
-    },
-    "reasoningModelName": {
-      "value": "${AZURE_REASONING_MODEL_NAME=gpt-5-mini}"
-    },
-    "reasoningModelVersion": {
-      "value": "${AZURE_REASONING_MODEL_VERSION=2025-08-07}"
-    },
-    "reasoningModelDeploymentType": {
-      "value": "${AZURE_REASONING_MODEL_DEPLOYMENT_TYPE=GlobalStandard}"
-    },
-    "reasoningModelCapacity": {
-      "value": "${AZURE_REASONING_MODEL_CAPACITY=50}"
     },
     "embeddingModelName": {
       "value": "${AZURE_EMBEDDING_MODEL_NAME=text-embedding-3-small}"
@@ -72,7 +63,10 @@
       "value": "${ENABLE_TELEMETRY=true}"
     },
     "enableMonitoring": {
-      "value": "${ENABLE_MONITORING=false}"
+      "value": "${ENABLE_MONITORING=true}"
+    },
+    "logAnalyticsRetentionInDays": {
+      "value": "${LOG_ANALYTICS_RETENTION_DAYS=365}"
     },
     "enableScalability": {
       "value": "${ENABLE_SCALABILITY=true}"
@@ -82,6 +76,42 @@
     },
     "enablePrivateNetworking": {
       "value": "${ENABLE_PRIVATE_NETWORKING=true}"
+    },
+    "enableM365Agent": {
+      "value": "${ENABLE_M365_AGENT=false}"
+    },
+    "enableEasyAuth": {
+      "value": "${ENABLE_EASY_AUTH=true}"
+    },
+    "enableAppGateway": {
+      "value": "${ENABLE_APP_GATEWAY=false}"
+    },
+    "appGatewayWafMode": {
+      "value": "${APP_GATEWAY_WAF_MODE=Prevention}"
+    },
+    "appGatewayHostName": {
+      "value": "${APP_GATEWAY_HOSTNAME=}"
+    },
+    "appGatewayDnsLabel": {
+      "value": "${APP_GATEWAY_DNS_LABEL=}"
+    },
+    "appGatewayCertificateData": {
+      "value": "${APP_GATEWAY_CERT_PFX_BASE64=}"
+    },
+    "appGatewayCertificatePassword": {
+      "value": "${APP_GATEWAY_CERT_PASSWORD=}"
+    },
+    "appGatewayAllowedCountryCodes": {
+      "value": "${APP_GATEWAY_ALLOWED_COUNTRY_CODES=}"
+    },
+    "enableAppGatewayDdosProtection": {
+      "value": "${ENABLE_APP_GATEWAY_DDOS_PROTECTION=false}"
+    },
+    "appGatewayMinCapacity": {
+      "value": "${APP_GATEWAY_MIN_CAPACITY=1}"
+    },
+    "m365AgentDisplayName": {
+      "value": "${M365_AGENT_DISPLAY_NAME=Chat With Your Data}"
     },
     "vmAdminUsername": {
       "value": "${AZURE_ENV_VM_ADMIN_USERNAME}"

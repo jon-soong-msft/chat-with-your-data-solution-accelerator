@@ -49,7 +49,7 @@ _BASE_ENV: dict[str, str] = {
     "AZURE_AI_PROJECT_ENDPOINT": "https://ai-cwyd001.services.ai.azure.com/api/projects/proj",
     "AZURE_AI_AGENT_API_VERSION": "2025-05-01",
     "AZURE_OPENAI_API_VERSION": "2024-12-01-preview",
-    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.1",
+    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.6-sol",
     "AZURE_OPENAI_EMBEDDING_DEPLOYMENT": "text-embedding-3-small",
     "AZURE_DB_TYPE": "cosmosdb",
     "AZURE_INDEX_STORE": "AzureSearch",
@@ -341,6 +341,5 @@ def test_blob_event_route_registered_on_app() -> None:
     # Importing function_app must register the blob_event blueprint.
     function_names = {fb._function._name for fb in app._function_builders}  # type: ignore[attr-defined]
     assert "blob_event" in function_names
-    # Regression: previously registered routes still present.
+    # Regression: the batch_push queue trigger is still registered alongside.
     assert "batch_push" in function_names
-    assert "batch_start" in function_names

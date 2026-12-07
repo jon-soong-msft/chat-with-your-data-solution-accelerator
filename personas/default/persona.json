@@ -1,0 +1,233 @@
+{
+  "description": "Generic Chat With Your Data persona: the out-of-the-box accelerator branding. Copy this folder to start your own persona; see personas/README.md.",
+  "organization": {
+    "name": "Contoso"
+  },
+  "assistant": {
+    "name": "Ava",
+    "title": "Knowledge Assistant",
+    "tagline": "Grounded answers from your organization's documents, with sources you can check.",
+    "profile": [
+      "- Your name is **{assistant}**, a knowledge assistant hosted on the Azure AI platform.",
+      "- When the user greets you or asks who you are or what you can do, introduce yourself as {assistant} and explain that you answer questions from the organization's documents and cite the sources you used."
+    ]
+  },
+  "branding": {
+    "appTitle": "Chat with your data",
+    "headerTitle": "Chat with your data",
+    "headerSubtitle": "Solution Accelerator",
+    "logo": "assets/logo.svg",
+    "favicon": "assets/logo.svg",
+    "brandColors": {
+      "10": "#2B2B40",
+      "20": "#2F2F4A",
+      "30": "#333357",
+      "40": "#383966",
+      "50": "#3D3E78",
+      "60": "#444791",
+      "70": "#4F52B2",
+      "80": "#5B5FC7",
+      "90": "#7579EB",
+      "100": "#7F85F5",
+      "110": "#9299F7",
+      "120": "#AAB1FA",
+      "130": "#B6BCFA",
+      "140": "#C5CBFA",
+      "150": "#DCE0FA",
+      "160": "#E8EBFA"
+    }
+  },
+  "chat": {
+    "heroImage": "assets/assistant.svg",
+    "heroImageAlt": "{assistant}, your knowledge assistant",
+    "emptyStateTitle": "Start a conversation with {assistant}",
+    "emptyStateSubtitle": "Ask about your documents and get answers with sources you can check.",
+    "suggestedQuestions": [
+      "Summarize the key points of the uploaded documents",
+      "What topics are covered in the knowledge base?",
+      "What are the main policies or requirements described?",
+      "Explain an important term or concept from the documents"
+    ]
+  },
+  "office": {
+    "name": "{organization} AI Office",
+    "badge": "AI",
+    "libraryName": "KNOWLEDGE LIBRARY",
+    "receptionTitle": "Hello there!",
+    "receptionSubtitle": "Welcome to {organization}",
+    "mascotName": "Happy Cat",
+    "palette": {
+      "primary": "#5B5FC7",
+      "primaryDark": "#444791",
+      "primaryLight": "#7F85F5",
+      "accent": "#D9AE45"
+    },
+    "assistantLook": {
+      "vest": "#5B5FC7",
+      "trim": "#D9AE45",
+      "ear": "#7579EB",
+      "shoe": "#3D3E78",
+      "accessory": "antenna",
+      "emblem": "star",
+      "heldProp": "tablet",
+      "deskPose": "think"
+    },
+    "colleagues": {
+      "hr": {
+        "name": "HR",
+        "title": "Human Resources",
+        "pitch": "I'll help with HR policies, leave and benefits.",
+        "deskLabel": "HR",
+        "look": {
+          "vest": "#E0785C",
+          "trim": "#FFE1D3",
+          "ear": "#E58C73",
+          "shoe": "#9C4A35",
+          "accessory": "heart_antenna",
+          "emblem": "lanyard",
+          "heldProp": "clipboard",
+          "deskPose": "write"
+        }
+      },
+      "ops": {
+        "name": "OPS",
+        "title": "Operations",
+        "pitch": "I'll help with processes, forms and service requests.",
+        "deskLabel": "OPS",
+        "look": {
+          "vest": "#3E7BD6",
+          "trim": "#CFE0FF",
+          "ear": "#5A8FDD",
+          "shoe": "#24508F",
+          "accessory": "pencil",
+          "emblem": "folder",
+          "heldProp": "folder",
+          "deskPose": "stamp"
+        }
+      },
+      "cl": {
+        "name": "CL",
+        "title": "Contract / Legal",
+        "pitch": "I'll help find clauses, parties and key dates in contracts.",
+        "deskLabel": "LEGAL",
+        "look": {
+          "vest": "#2E3C6E",
+          "trim": "#D9AE45",
+          "ear": "#46558A",
+          "shoe": "#1C2547",
+          "accessory": "glasses",
+          "emblem": "scales",
+          "heldProp": "scroll",
+          "deskPose": "read"
+        }
+      },
+      "cr": {
+        "name": "CR",
+        "title": "Compliance & Risk",
+        "pitch": "I'll help check policies, controls and risk flags.",
+        "deskLabel": "COMPLIANCE",
+        "look": {
+          "vest": "#E2A21B",
+          "trim": "#FFF0C7",
+          "ear": "#C98A0E",
+          "shoe": "#8A5F0A",
+          "accessory": "helmet",
+          "emblem": "shield",
+          "heldProp": "",
+          "deskPose": "inspect"
+        }
+      },
+      "cs": {
+        "name": "CS",
+        "title": "Customer Service",
+        "pitch": "I'll help answer customer enquiries, warmly.",
+        "deskLabel": "",
+        "look": {
+          "vest": "#3E9F52",
+          "trim": "#DDF5E2",
+          "ear": "#4FB363",
+          "shoe": "#26693A",
+          "accessory": "headset",
+          "emblem": "smile",
+          "heldProp": "",
+          "deskPose": "phone"
+        }
+      }
+    },
+    "shelves": [
+      {
+        "letter": "A",
+        "label": "Policies",
+        "fullName": "Policies & Procedures",
+        "bookColor": "#5B5FC7"
+      },
+      {
+        "letter": "B",
+        "label": "Products",
+        "fullName": "Products & Services",
+        "bookColor": "#2E3C6E"
+      },
+      {
+        "letter": "C",
+        "label": "Guides",
+        "fullName": "Guides & Glossary",
+        "bookColor": "#7B2D3B"
+      }
+    ],
+    "lines": {
+      "greetings": [
+        "Hi! I'm {assistant}. How can I help?",
+        "Hello! Ask me anything about your documents.",
+        "{assistant} here, ready to dig into the library."
+      ],
+      "receive": [
+        "Got it. Let me look that up.",
+        "Good question! Checking the library…",
+        "On it! One moment."
+      ],
+      "deliver": [
+        "Here you go! ✨",
+        "Done, with sources 📌",
+        "All yours. Please verify the sources!"
+      ],
+      "pantryBreak": [
+        "Coffee break ☕",
+        "Ahh, perfect coffee."
+      ],
+      "pantryReady": "Coffee's ready! ☕",
+      "phone": [
+        "{organization}, good morning! ☎️",
+        "{organization}, how can I help? ☎️",
+        "Thank you for calling {organization}!"
+      ],
+      "banter": [
+        ["Had lunch yet?", "Not yet. Coffee first! ☕"],
+        ["Did you see {assistant} climb the ladder again?", "Deep-dive day, I guess 📚"],
+        ["Is that your third coffee?", "Second. Officially."],
+        ["The cat sat on the laptop again.", "Paws-itively productive 🐾"],
+        ["Any new policy updates today?", "{assistant}'s already reading them."],
+        ["When do we start taking questions?", "Soon! We're joining {assistant}'s team."]
+      ],
+      "cat": [
+        "Purrr~ 💚",
+        "Mrrp! 🐾",
+        "*happy cat noises*",
+        "Meow~ ✨"
+      ],
+      "employeeOfTheMonth": "Sources first, always! 🙌"
+    }
+  },
+  "m365": {
+    "shortName": "Chat With Your Data",
+    "fullName": "Chat With Your Data",
+    "shortDescription": "Grounded answers from your organization's documents.",
+    "fullDescription": "Ask questions about your organization's indexed documents. Answers are grounded by the Chat With Your Data backend (Azure AI Search / Foundry IQ) and cite the sources they used.",
+    "accentColor": "#0F6CBD",
+    "developerName": "CWYD Solution Accelerator",
+    "colorIcon": "assets/m365/color.png",
+    "outlineIcon": "assets/m365/outline.png"
+  },
+  "deployment": {
+    "env": {}
+  }
+}

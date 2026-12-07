@@ -4,7 +4,9 @@ Backend must boot headless (no frontend dependency). Telemetry is
 configured to export *directly* to Application Insights when
 `ObservabilitySettings.app_insights_connection_string` is set;
 otherwise it is a no-op so the backend-only profile boots without any
-sidecar (per v2-backend.instructions.md).
+sidecar (per v2-backend.instructions.md). Either way the backend's own
+log records are emitted at `ObservabilitySettings.log_level` (see
+`_configure_logging`).
 
 Lifespan also constructs the credential + LLM provider + agents
 provider **once** and stashes them on `app.state` (see
@@ -36,6 +38,33 @@ from backend.core.settings import AppSettings, IndexStore, NetworkSettings, get_
 
 logger = logging.getLogger(__name__)
 
+# Logger tree holding every backend module's logger (`backend.*`).
+_BACKEND_LOGGER_NAME = "backend"
+# Console line format for backend records in the container log stream.
+_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+def _configure_logging(level: str) -> None:
+    """Emit the backend's own log records at `level`.
+
+    Python's root logger defaults to WARNING and nothing else raises it,
+    so without this every backend INFO record (lifecycle events, admin
+    actions) is dropped before any handler -- the console, or the
+    Azure Monitor exporter `configure_azure_monitor` attaches to the
+    root logger -- sees it. Only the `backend` logger tree is raised:
+    third-party loggers keep the root default, so Azure SDK HTTP
+    chatter (the exporter's own uploads included) stays out of the
+    logs. A console handler is added when the root logger has none, so
+    backend records also reach the container log stream. An unknown
+    level name falls back to INFO.
+    """
+    logging.basicConfig(format=_LOG_FORMAT)
+    resolved = logging.getLevelNamesMapping().get(level.strip().upper())
+    if resolved is None:
+        logger.warning("Unknown log level %r; using INFO.", level)
+        resolved = logging.INFO
+    logging.getLogger(_BACKEND_LOGGER_NAME).setLevel(resolved)
+
 
 def _init_content_safety_client(
     settings: AppSettings,
@@ -64,6 +93,7 @@ def _init_content_safety_client(
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
+    _configure_logging(settings.observability.log_level)
 
     conn_str = settings.observability.app_insights_connection_string.strip()
     if conn_str:
@@ -276,7 +306,8 @@ def create_app() -> FastAPI:
             {
                 "name": "admin",
                 "description": (
-                    "RBAC-gated administration: read the runtime "
+                    "Administration for callers holding the Admin app role: "
+                    "read the runtime "
                     "configuration and apply JSON Merge Patch overrides, and "
                     "manage indexed documents (list, upload, URL ingest, "
                     "delete, and reprocess-all)."

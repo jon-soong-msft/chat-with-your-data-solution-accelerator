@@ -7,12 +7,18 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { HeaderTools } from "@/components/Header/HeaderTools";
+import { PERSONA } from "@/persona/persona";
 import {
   resolveDisplayName,
   userInitials,
 } from "@/components/Header/userIdentity";
 import { FluentThemeBridge } from "@/theme/FluentThemeBridge";
 import { ThemeProvider } from "@/theme/themeContext";
+
+const signOutMock = vi.fn();
+vi.mock("@/api/auth", () => ({
+  signOut: () => signOutMock(),
+}));
 
 function renderTools(props?: Partial<React.ComponentProps<typeof HeaderTools>>) {
   const onToggleHistory = props?.onToggleHistory ?? vi.fn();
@@ -89,6 +95,50 @@ describe("HeaderTools", () => {
     expect(onToggleHistory).toHaveBeenCalledTimes(1);
   });
 
+  it("hides the office view toggle when no handler is supplied", () => {
+    renderTools();
+    expect(screen.queryByTestId("header-office-view")).not.toBeInTheDocument();
+  });
+
+  it("renders the office view toggle, pressed while the office is shown", () => {
+    const onToggleOfficeView = vi.fn();
+    const { rerender } = render(
+      <ThemeProvider>
+        <FluentThemeBridge>
+          <HeaderTools
+            historyOpen={false}
+            onToggleHistory={vi.fn()}
+            onNewChat={vi.fn()}
+            officeView={false}
+            onToggleOfficeView={onToggleOfficeView}
+          />
+        </FluentThemeBridge>
+      </ThemeProvider>,
+    );
+    const toggle = screen.getByRole("button", { name: "Office view" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveAttribute("title", `Visit ${PERSONA.assistant.name}'s office`);
+    fireEvent.click(toggle);
+    expect(onToggleOfficeView).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ThemeProvider>
+        <FluentThemeBridge>
+          <HeaderTools
+            historyOpen={true}
+            onToggleHistory={vi.fn()}
+            onNewChat={vi.fn()}
+            officeView={true}
+            onToggleOfficeView={onToggleOfficeView}
+          />
+        </FluentThemeBridge>
+      </ThemeProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Office view" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Office view" })).toHaveAttribute("title", "Back to the classic chat");
+    expect(screen.getByRole("button", { name: /history/i })).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("renders a light-gray guest avatar showing 'G' when no user is signed in", () => {
     renderTools();
     expect(screen.getByTestId("header-user-avatar")).toBeInTheDocument();
@@ -103,9 +153,54 @@ describe("HeaderTools", () => {
       },
     });
     expect(screen.getByText("JD")).toBeInTheDocument();
+  });
+
+  it("wraps the avatar in an account menu trigger once a user is signed in", () => {
+    renderTools({
+      userInfo: {
+        userId: "oid-1",
+        claims: [{ typ: "name", val: "John Doe" }],
+      },
+    });
     expect(
-      screen.getByRole("img", { name: /john doe/i }),
+      screen.getByRole("button", { name: /account menu for john doe/i }),
     ).toBeInTheDocument();
+  });
+
+  it("does not render an account menu trigger for the guest avatar", () => {
+    renderTools();
+    expect(
+      screen.queryByRole("button", { name: /account menu/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reveals the Sign out item once the account menu is opened", () => {
+    renderTools({
+      userInfo: {
+        userId: "oid-1",
+        claims: [{ typ: "name", val: "John Doe" }],
+      },
+    });
+    expect(screen.queryByTestId("header-sign-out")).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /account menu for john doe/i }),
+    );
+    expect(screen.getByTestId("header-sign-out")).toBeInTheDocument();
+  });
+
+  it("calls signOut when the Sign out item is clicked", () => {
+    signOutMock.mockClear();
+    renderTools({
+      userInfo: {
+        userId: "oid-1",
+        claims: [{ typ: "name", val: "John Doe" }],
+      },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /account menu for john doe/i }),
+    );
+    fireEvent.click(screen.getByTestId("header-sign-out"));
+    expect(signOutMock).toHaveBeenCalledTimes(1);
   });
 });
 

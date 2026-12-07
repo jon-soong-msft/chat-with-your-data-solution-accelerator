@@ -1,0 +1,437 @@
+/*
+ * HTML overlay on the office scene: name pills, bubbles, the shelf note,
+ * the draft card, the join card, the first-click hint and short-lived
+ * effects. Items are placed with left/top percentages on the scene
+ * frame; animations move only transform and opacity, except flying
+ * effects which travel between two frame positions. Brand colours come
+ * from the persona's office palette custom properties.
+ */
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  font-family: var(--fontFamilyBase, "Segoe UI", system-ui, sans-serif);
+  color: #12343a;
+  --office-card: #ffffff;
+  --office-line: #d6e8ea;
+  --office-muted: #5b7b80;
+}
+
+.overlay[data-night="true"] {
+  color: #e3f1f3;
+  --office-card: #13303a;
+  --office-line: #2b4c57;
+  --office-muted: #93b3b8;
+}
+
+/* ------------------------------------------------------------- pills */
+
+.pill {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 4px));
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--office-card) 93%, transparent);
+  border: 1px solid var(--office-line);
+  box-shadow: 0 2px 6px rgba(10, 60, 70, 0.12);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  transition: opacity 0.7s ease;
+}
+
+.pill[data-dim="true"] {
+  opacity: 0.35;
+}
+
+.pillTitle {
+  font-weight: 500;
+  font-size: 10px;
+  color: var(--office-muted);
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9fb8bf;
+}
+
+.dot[data-status="available"] {
+  background: #2fbf71;
+  box-shadow: 0 0 0 3px rgba(47, 191, 113, 0.22);
+}
+
+.dot[data-status="busy"] {
+  background: #e9b949;
+  box-shadow: 0 0 0 3px rgba(233, 185, 73, 0.28);
+  animation: busy 1s ease-in-out infinite;
+}
+
+.dot[data-status="cat"] {
+  background: #f6a3b0;
+}
+
+/* ----------------------------------------------------------- bubbles */
+
+.bubble {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 10px));
+  width: max-content;
+  max-width: 230px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: var(--office-card);
+  border: 1px solid var(--office-line);
+  box-shadow: 0 6px 18px rgba(10, 60, 70, 0.18);
+  font-size: 12px;
+  line-height: 1.35;
+  animation: pop 0.25s ease-out;
+}
+
+.bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+  background: inherit;
+  border-right: 1px solid var(--office-line);
+  border-bottom: 1px solid var(--office-line);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.thought {
+  border-radius: 18px;
+  font-style: italic;
+  background: #f3fbfc;
+  color: #2b5a60;
+}
+
+.thought::after {
+  width: 8px;
+  height: 8px;
+  bottom: -12px;
+  border-radius: 50%;
+  border: 1px solid var(--office-line);
+  transform: translateX(-50%);
+}
+
+.overlay[data-night="true"] .thought {
+  background: #163640;
+  color: #bfe3e8;
+}
+
+.sign {
+  background: #fff4e5;
+  border-color: #f2c894;
+  color: #7a4b0f;
+  font-weight: 600;
+}
+
+.speech {
+  font-style: normal;
+}
+
+/* -------------------------------------------------------- shelf note */
+
+.sticky {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 6px)) rotate(-2deg);
+  width: max-content;
+  max-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  border-radius: 3px;
+  background: #fff3a6;
+  color: #4a3b12;
+  font-size: 12px;
+  line-height: 1.3;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15);
+  animation: drop 0.35s ease-out;
+}
+
+.sticky b {
+  font-size: 11px;
+  color: #7a5b12;
+}
+
+/* -------------------------------------------------------- draft card */
+
+.draft {
+  position: absolute;
+  transform: translate(calc(-100% - 44px), calc(-100% - 20px));
+  width: 150px;
+  padding: 8px 12px 10px 10px;
+  border-radius: 8px;
+  background: var(--office-card);
+  border: 1px solid var(--office-line);
+  box-shadow: 0 8px 22px rgba(10, 60, 70, 0.2);
+  font-size: 11px;
+  font-weight: 600;
+  animation: draftIn 0.35s ease-out;
+}
+
+.draftLines i {
+  display: block;
+  height: 4px;
+  margin-top: 5px;
+  border-radius: 2px;
+  background: #e3eef0;
+  overflow: hidden;
+}
+
+.draftLines i::before {
+  content: "";
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: #7fa9b0;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.4s ease;
+}
+
+.draftLines i[data-on="true"]::before {
+  transform: scaleX(1);
+}
+
+.draftLines i:nth-child(3n)::before {
+  max-width: 70%;
+}
+
+.draftLines i:nth-child(3n + 2)::before {
+  max-width: 88%;
+}
+
+.draftTabs {
+  position: absolute;
+  right: -15px;
+  top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.draftTabs span {
+  width: 17px;
+  height: 14px;
+  border-radius: 0 4px 4px 0;
+  background: #e7685a;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  animation: tab 0.3s ease-out;
+}
+
+.draftTabs span:nth-child(2) {
+  background: #e9b949;
+}
+
+.draftTabs span:nth-child(3) {
+  background: #3e9f52;
+}
+
+.draftTabs span:nth-child(4) {
+  background: #3e7bd6;
+}
+
+.draftTabs span:nth-child(5) {
+  background: #7b2d3b;
+}
+
+.draftTabs span:nth-child(6) {
+  background: var(--office-primary-light);
+}
+
+/* --------------------------------------------------- join card, hint */
+
+.joinCard {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 16px));
+  width: 230px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--office-card);
+  border: 1px solid var(--office-line);
+  box-shadow: 0 10px 26px rgba(10, 60, 70, 0.22);
+  font-size: 12px;
+  animation: pop 0.25s ease-out;
+}
+
+.joinCard strong {
+  font-size: 13px;
+}
+
+.joinCard p {
+  margin: 6px 0 0;
+  color: var(--office-muted);
+}
+
+.soon {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #eef3f5;
+  color: #5b6b7a;
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: 1px;
+}
+
+.hint {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 30px));
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--office-primary);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--office-primary) 35%, transparent);
+  animation: hintBob 1.6s ease-in-out infinite;
+}
+
+/* ----------------------------------------------------------- effects */
+
+.effect {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-size: 20px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.fly {
+  animation: fly var(--duration) ease-in-out var(--delay) both;
+}
+
+.float {
+  opacity: 0;
+  animation: float var(--duration) ease-out var(--delay) forwards;
+}
+
+.say {
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: var(--office-card);
+  border: 1px solid var(--office-line);
+  box-shadow: 0 6px 18px rgba(10, 60, 70, 0.18);
+  font-size: 12px;
+  transform: translate(-50%, calc(-100% - 10px));
+  animation: pop 0.25s ease-out;
+}
+
+/* --------------------------------------------------------- keyframes */
+
+@keyframes busy {
+  50% {
+    box-shadow: 0 0 0 5px rgba(233, 185, 73, 0.1);
+  }
+}
+
+@keyframes pop {
+  from {
+    transform: translate(-50%, calc(-100% - 4px)) scale(0.85);
+    opacity: 0;
+  }
+  to {
+    transform: translate(-50%, calc(-100% - 10px)) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes drop {
+  from {
+    transform: translate(-50%, calc(-100% - 22px)) rotate(-8deg);
+    opacity: 0;
+  }
+  to {
+    transform: translate(-50%, calc(-100% - 6px)) rotate(-2deg);
+    opacity: 1;
+  }
+}
+
+@keyframes draftIn {
+  from {
+    transform: translate(calc(-100% - 44px), calc(-100% - 36px));
+    opacity: 0;
+  }
+  to {
+    transform: translate(calc(-100% - 44px), calc(-100% - 20px));
+    opacity: 1;
+  }
+}
+
+@keyframes tab {
+  from {
+    transform: translateX(-10px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@keyframes hintBob {
+  50% {
+    transform: translate(-50%, calc(-100% - 36px));
+  }
+}
+
+@keyframes fly {
+  0% {
+    left: var(--x0);
+    top: var(--y0);
+    transform: translate(-50%, -50%) rotate(-12deg) scale(1);
+    opacity: 1;
+  }
+  50% {
+    left: calc((var(--x0) + var(--x1)) / 2);
+    top: calc(min(var(--y0), var(--y1)) - 8%);
+    transform: translate(-50%, -50%) rotate(8deg) scale(1.1);
+    opacity: 1;
+  }
+  100% {
+    left: var(--x1);
+    top: var(--y1);
+    transform: translate(-50%, -50%) rotate(0deg) scale(0.6);
+    opacity: 0.2;
+  }
+}
+
+@keyframes float {
+  from {
+    left: var(--x0);
+    transform: translate(-50%, -50%) translateY(0) scale(0.6);
+    opacity: 1;
+  }
+  to {
+    left: var(--x1);
+    transform: translate(-50%, -50%) translateY(-48px) scale(1.2);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay *,
+  .overlay *::before,
+  .overlay *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

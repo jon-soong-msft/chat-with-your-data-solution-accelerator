@@ -145,7 +145,7 @@ def test_build_knowledge_base_seed_shape():
         semantic_configuration_name="default",
         openai_resource_uri="https://ai.example/",
         query_planning_deployment="chat",
-        query_planning_model_name="gpt-5.1",
+        query_planning_model_name="gpt-5.6-sol",
     )
 
     # Knowledge source: a searchIndex kind wrapping the existing chat index,
@@ -178,7 +178,7 @@ def test_build_knowledge_base_seed_shape():
     assert model["azureOpenAIParameters"] == {
         "resourceUri": "https://ai.example/",
         "deploymentId": "chat",
-        "modelName": "gpt-5.1",
+        "modelName": "gpt-5.6-sol",
     }
 
 
@@ -211,7 +211,7 @@ def _set_kb_env(monkeypatch):
     # The KB query-planning model must be a chat model (Foundry IQ
     # rejects o-series reasoning models for the KB; regression guard for
     # the o-series-rejected-by-Foundry-IQ bug).
-    monkeypatch.setenv("AZURE_OPENAI_GPT_DEPLOYMENT", "gpt-5.1")
+    monkeypatch.setenv("AZURE_OPENAI_GPT_DEPLOYMENT", "gpt-5.6-sol")
 
 
 def test_ensure_knowledge_base_skips_when_endpoint_missing(capsys):
@@ -279,11 +279,11 @@ def test_ensure_knowledge_base_puts_source_then_base(monkeypatch):
     assert kb_put["json"]["knowledgeSources"] == [{"name": "cwyd-index-ks"}]
     aoai = kb_put["json"]["models"][0]["azureOpenAIParameters"]
     assert aoai["resourceUri"] == "https://aoai.example/"
-    # KB query planning uses the chat deployment (gpt-5.1), never the
-    # o-series reasoning deployment (o4-mini) that Foundry IQ rejects.
-    assert aoai["deploymentId"] == "gpt-5.1"
+    # KB query planning uses the chat deployment (gpt-5.6-sol); Foundry IQ
+    # rejects o-series reasoning models here.
+    assert aoai["deploymentId"] == "gpt-5.6-sol"
     # Deployment doubles as the model name when no explicit override is set.
-    assert aoai["modelName"] == "gpt-5.1"
+    assert aoai["modelName"] == "gpt-5.6-sol"
 
 
 def test_ensure_knowledge_base_is_idempotent(monkeypatch):

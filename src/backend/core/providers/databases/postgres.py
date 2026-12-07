@@ -32,10 +32,12 @@ from backend.core.settings import AppSettings
 from backend.core.types import (
     AadScope,
     AdminAuditEntry,
+    AdminAuditRecord,
     ChatMessage,
     Conversation,
     MessageRecord,
     RuntimeConfig,
+    UserAuditEntry,
 )
 
 from .registry import registry
@@ -132,29 +134,63 @@ CREATE TABLE IF NOT EXISTS runtime_config (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Admin audit log. Append-only forensic trail of
--- successful `PATCH /api/admin/config` mutations. Mirrors the
+-- Admin audit log. Append-only forensic trail of successful admin
+-- actions (`PATCH /api/admin/config` and the document upload / URL
+-- ingest / reprocess / delete routes). Mirrors the
 -- cosmos `ADMIN_AUDIT` item type so a single audit
 -- contract works across providers. Row id is a writer-generated
 -- UUID4 (no `gen_random_uuid()` -- avoids the `pgcrypto` extension
 -- dependency on a fresh deployment) and `created_at` defaults to
 -- `NOW()` so the writer never trusts an app-side clock. `before`
 -- is nullable -- the very first PATCH against an unseeded override
--- row legitimately has no prior state. The `(created_at DESC)`
--- index makes forensic queries ("show me the last N admin
--- changes") cheap without a full table scan; cardinality is
--- bounded by # of admin PATCHes (single-tenant CWYD: ~hundreds/
--- year) so the index stays small.
+-- row legitimately has no prior state -- and `after` is nullable
+-- because document actions carry no configuration snapshot. The
+-- `(created_at DESC)` index makes the admin activity log ("show me
+-- the last N admin actions") cheap without a full table scan;
+-- cardinality is bounded by the number of admin actions, so the
+-- index stays small.
 CREATE TABLE IF NOT EXISTS admin_audit (
     id          UUID PRIMARY KEY,
     actor       TEXT NOT NULL,
+    actor_name  TEXT NOT NULL DEFAULT '',
     action      TEXT NOT NULL,
+    target      TEXT NOT NULL DEFAULT '',
     before      JSONB,
-    after       JSONB NOT NULL,
+    after       JSONB,
+    metadata    JSONB NOT NULL DEFAULT '{}',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_admin_audit_created
     ON admin_audit (created_at DESC);
+-- `CREATE TABLE IF NOT EXISTS` no-ops on an `admin_audit` table that
+-- predates `actor_name` / `target` / `metadata` and a nullable
+-- `after`, so these idempotent statements bring an existing table to
+-- the same shape (same lazy-bootstrap contract as the
+-- `messages.metadata` back-fill above).
+ALTER TABLE admin_audit ADD COLUMN IF NOT EXISTS actor_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE admin_audit ADD COLUMN IF NOT EXISTS target TEXT NOT NULL DEFAULT '';
+ALTER TABLE admin_audit ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE admin_audit ALTER COLUMN after DROP NOT NULL;
+
+-- User audit log. Append-only record of user actions (chat deletion,
+-- blocked message), kept separate from `admin_audit`. Mirrors the
+-- cosmos `USER_AUDIT` item type. `conversation_id` is plain TEXT with
+-- no foreign key: the row must outlive the chat it describes, and a
+-- blocked message may arrive before any chat exists (NULL).
+CREATE TABLE IF NOT EXISTS user_audit (
+    id               UUID PRIMARY KEY,
+    user_id          TEXT NOT NULL,
+    user_name        TEXT NOT NULL DEFAULT '',
+    action           TEXT NOT NULL,
+    conversation_id  TEXT,
+    content          TEXT NOT NULL DEFAULT '',
+    metadata         JSONB NOT NULL DEFAULT '{}',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_user_audit_user_created
+    ON user_audit (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_audit_created
+    ON user_audit (created_at DESC);
 """
 
 
@@ -234,6 +270,26 @@ def _row_to_message(row: _Record) -> MessageRecord:
         content=str(row["content"]),
         created_at=_to_iso(row["created_at"]),
         feedback=str(feedback) if feedback is not None else None,
+        metadata=json.loads(raw_metadata) if raw_metadata else {},
+    )
+
+
+def _row_to_admin_audit_record(row: _Record) -> AdminAuditRecord:
+    # JSONB columns come back as JSON-shaped `str` (no codec registered,
+    # matching the runtime_config read path); `before` / `after` are
+    # SQL NULL when the row carries no configuration snapshot.
+    before = row["before"]
+    after = row["after"]
+    raw_metadata = row["metadata"]
+    return AdminAuditRecord(
+        id=str(row["id"]),
+        created_at=_to_iso(row["created_at"]),
+        actor=str(row["actor"]),
+        actor_name=str(row["actor_name"] or ""),
+        action=row["action"],
+        target=str(row["target"] or ""),
+        before=RuntimeConfig.model_validate_json(before) if before else None,
+        after=RuntimeConfig.model_validate_json(after) if after else None,
         metadata=json.loads(raw_metadata) if raw_metadata else {},
     )
 
@@ -671,7 +727,7 @@ class PostgresClient(BaseDatabaseClient):
 
     async def write_admin_audit(self, entry: AdminAuditEntry) -> None:
         pool = await self._ensure_pool()
-        # Append-only INSERT with 5 bound parameters. `created_at`
+        # Append-only INSERT with 8 bound parameters. `created_at`
         # is intentionally omitted from the column list -- the DB
         # default (`NOW()`) fills it in so the writer never trusts
         # an app-side clock (clock-skew across containers is
@@ -681,22 +737,26 @@ class PostgresClient(BaseDatabaseClient):
         # avoids the `pgcrypto` extension dependency that
         # `gen_random_uuid()` would otherwise pull in. asyncpg's
         # JSONB codec accepts a JSON-shaped `str` directly
-        # (no codec registration), so `model_dump_json()` is bound
-        # as-is for `after`; `before` binds as Python `None` -> SQL
-        # NULL when the audit captures the very first PATCH against
-        # an unseeded override row (truthful first-PATCH receipt,
-        # distinct from an empty `RuntimeConfig()`).
+        # (no codec registration), so the `model_dump_json()` /
+        # `json.dumps` payloads are bound as-is; `before` / `after`
+        # bind as Python `None` -> SQL NULL when the entry carries no
+        # snapshot (the very first PATCH has no `before`; document
+        # actions have neither).
         before_payload = entry.before.model_dump_json() if entry.before else None
+        after_payload = entry.after.model_dump_json() if entry.after else None
         try:
             await pool.execute(
                 "INSERT INTO admin_audit "
-                "(id, actor, action, before, after) "
-                "VALUES ($1, $2, $3, $4, $5)",
+                "(id, actor, actor_name, action, target, before, after, metadata) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                 str(uuid.uuid4()),
                 entry.actor,
+                entry.actor_name,
                 entry.action,
+                entry.target,
                 before_payload,
-                entry.after.model_dump_json(),
+                after_payload,
+                json.dumps(entry.metadata),
             )
         except asyncpg.PostgresError:
             logger.exception(
@@ -705,6 +765,58 @@ class PostgresClient(BaseDatabaseClient):
                     "operation": "write_admin_audit",
                     "provider": "postgres",
                     "actor": entry.actor,
+                    "action": entry.action,
+                },
+            )
+            raise
+
+    async def list_admin_audit(self, limit: int) -> Sequence[AdminAuditRecord]:
+        pool = await self._ensure_pool()
+        try:
+            rows = await pool.fetch(
+                "SELECT id, actor, actor_name, action, target, before, after, "
+                "metadata, created_at FROM admin_audit "
+                "ORDER BY created_at DESC LIMIT $1",
+                limit,
+            )
+        except asyncpg.PostgresError:
+            logger.exception(
+                "asyncpg list_admin_audit failed",
+                extra={
+                    "operation": "list_admin_audit",
+                    "provider": "postgres",
+                    "limit": limit,
+                },
+            )
+            raise
+        return [_row_to_admin_audit_record(r) for r in rows]
+
+    # User audit log
+
+    async def write_user_audit(self, entry: UserAuditEntry) -> None:
+        pool = await self._ensure_pool()
+        # Same append-only contract as `write_admin_audit`: writer-side
+        # UUID4 id, DB-side `created_at`, every value bound.
+        try:
+            await pool.execute(
+                "INSERT INTO user_audit "
+                "(id, user_id, user_name, action, conversation_id, content, metadata) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                str(uuid.uuid4()),
+                entry.user_id,
+                entry.user_name,
+                entry.action,
+                entry.conversation_id,
+                entry.content,
+                json.dumps(entry.metadata),
+            )
+        except asyncpg.PostgresError:
+            logger.exception(
+                "asyncpg write_user_audit failed",
+                extra={
+                    "operation": "write_user_audit",
+                    "provider": "postgres",
+                    "user_id": entry.user_id,
                     "action": entry.action,
                 },
             )

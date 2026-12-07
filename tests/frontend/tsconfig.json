@@ -20,7 +20,8 @@
     "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom"],
     "baseUrl": ".",
     "paths": {
-      "@/*": ["../../src/frontend/src/*"]
+      "@/*": ["../../src/frontend/src/*"],
+      "@persona/*": ["../../personas/default/*"]
     }
   },
   "include": [".", "../../src/frontend/src"],

@@ -1,0 +1,128 @@
+/*
+ * TraceTimeline styling -- the animated swim-lane view inside the
+ * trace dialog. All colors and spacing come from Fluent v9 design
+ * tokens served by `<FluentProvider>`.
+ */
+
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingVerticalM);
+}
+
+.empty {
+  margin: 0;
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase200);
+}
+
+.lane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingVerticalXXS);
+}
+
+.laneHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacingHorizontalS);
+}
+
+.laneLabel {
+  font-size: var(--fontSizeBase200);
+  font-weight: var(--fontWeightSemibold);
+  color: var(--colorNeutralForeground1);
+}
+
+.laneDuration {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fontSizeBase100);
+  color: var(--colorNeutralForeground3);
+}
+
+/* The shared time axis: a fixed-height track each lane's bar is
+ * absolutely positioned within, by `left` / `width` percentages
+ * computed against the turn's total elapsed time. */
+.track {
+  position: relative;
+  height: 20px;
+  border-radius: var(--borderRadiusMedium);
+  background: var(--colorNeutralBackground3);
+  overflow: hidden;
+}
+
+.bar {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-radius: var(--borderRadiusMedium);
+  transform-origin: left center;
+  animation: cwydBarGrow 420ms ease-out;
+}
+
+@keyframes cwydBarGrow {
+  from {
+    transform: scaleX(0);
+    opacity: 0;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+.thinking {
+  background: var(--colorBrandBackground2);
+}
+
+.tool {
+  background: var(--colorPaletteTealBackground2);
+}
+
+/* "Finalizing answer": the gap between the last tool call and the
+ * first visible answer token -- real model inference time with no SSE
+ * event of its own, so it gets a visually distinct muted tone rather
+ * than reusing "Thinking"'s or "Generating answer"'s color. */
+.finalizing {
+  background: var(--colorPaletteMarigoldBackground2);
+}
+
+.answer {
+  background: var(--colorPaletteGreenBackground2);
+}
+
+/* The lane that hasn't reached its end milestone yet: a diagonal
+ * stripe animation reads as "still running" without a polling timer --
+ * it advances purely via CSS, independent of React re-renders. */
+.open {
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.35) 0 8px,
+    transparent 8px 16px
+  );
+  background-size: 160% 100%;
+  animation:
+    cwydBarGrow 420ms ease-out,
+    cwydBarStripe 1s linear infinite;
+}
+
+@keyframes cwydBarStripe {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 22px 0;
+  }
+}
+
+.arguments {
+  margin: 0;
+  padding: var(--spacingVerticalXXS) var(--spacingHorizontalXS);
+  border-radius: var(--borderRadiusSmall);
+  background: var(--colorNeutralBackground3);
+  color: var(--colorNeutralForeground2);
+  font-size: var(--fontSizeBase100);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

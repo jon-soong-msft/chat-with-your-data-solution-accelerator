@@ -12,19 +12,21 @@ fresh aiohttp transport on every request (DefaultAzureCredential is
 both objects.
 """
 
+import base64
 import logging
 import uuid
 from typing import Annotated
 
 from azure.core.credentials_async import AsyncTokenCredential
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
 
 from backend.core.providers.agents.base import BaseAgentsProvider
 from backend.core.providers.credentials.base import BaseCredentialProvider
 from backend.core.providers.databases.base import BaseDatabaseClient
 from backend.core.providers.llm.base import BaseLLMProvider
 from backend.core.providers.search.base import BaseSearch
-from backend.core.settings import AppSettings, get_settings
+from backend.core.settings import AppSettings, Environment, get_settings
 from backend.core.tools.content_safety import ContentSafetyGuard
 from backend.core.tools.post_prompt import PostPromptValidator
 from backend.core.types import RuntimeConfig
@@ -289,7 +291,124 @@ def get_user_id(request: Request) -> str:
 UserIdDep = Annotated[str, Depends(get_user_id)]
 
 
+_PRINCIPAL_NAME_HEADER = "x-ms-client-principal-name"
+# Upper bound on the stored name. Entra sign-in names are far shorter;
+# the cap only stops an oversized header from bloating audit rows.
+_MAX_USER_NAME_LENGTH = 256
+
+
+def get_user_name(request: Request) -> str:
+    """Return the caller's sign-in name from the principal-name header.
+
+    Container Apps Easy Auth sets ``x-ms-client-principal-name`` (the
+    sign-in name, typically the UPN) next to the principal id, and the
+    frontend proxy forwards it only while Easy Auth is on. Audit rows
+    store it so they read as a person, not just an object id. Empty
+    when the header is absent (local runs, requests relayed by the
+    Microsoft 365 agent). Never raises, and -- like the user id -- it
+    labels the caller; it is never used for an access decision.
+    """
+    return request.headers.get(_PRINCIPAL_NAME_HEADER, "").strip()[
+        :_MAX_USER_NAME_LENGTH
+    ]
+
+
+UserNameDep = Annotated[str, Depends(get_user_name)]
+
+
+_CLIENT_PRINCIPAL_HEADER = "x-ms-client-principal"
+
+# Claim types that carry Entra app roles in the Easy Auth client principal:
+# the short `roles` claim and its long URI form. A principal can also name
+# its own role claim type in `role_typ`.
+_ROLE_CLAIM_TYPES = frozenset(
+    {"roles", "http://schemas.microsoft.com/ws/2008/06/identity/claims/role"}
+)
+
+# Entra app role (on the Easy Auth app registration) required for /api/admin.
+ADMIN_APP_ROLE = "Admin"
+
+
+class _PrincipalClaim(BaseModel):
+    """One ``{typ, val}`` claim of the Easy Auth client principal."""
+
+    typ: str
+    val: str
+
+
+class _ClientPrincipal(BaseModel):
+    """The decoded ``x-ms-client-principal`` header (fields read for roles)."""
+
+    claims: list[_PrincipalClaim] = Field(default_factory=list[_PrincipalClaim])
+    role_typ: str = ""
+
+
+def _principal_roles(header_value: str) -> frozenset[str] | None:
+    """Return the app roles in an ``x-ms-client-principal`` header value.
+
+    The value is base64-encoded JSON (``{"claims": [{"typ", "val"}], ...}``).
+    Returns ``None`` when it is missing or unreadable -- the caller is then
+    treated as not signed in -- and an empty set for a signed-in caller
+    without roles.
+    """
+    raw = header_value.strip()
+    if not raw:
+        return None
+    try:
+        decoded = base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True)
+        principal = _ClientPrincipal.model_validate_json(decoded)
+    except ValueError as exc:
+        logger.warning(
+            "ignoring unreadable x-ms-client-principal header",
+            extra={"operation": "read_client_principal", "error": type(exc).__name__},
+        )
+        return None
+    role_types = (
+        _ROLE_CLAIM_TYPES | {principal.role_typ}
+        if principal.role_typ
+        else _ROLE_CLAIM_TYPES
+    )
+    return frozenset(c.val for c in principal.claims if c.typ in role_types)
+
+
+def require_admin(request: Request, settings: SettingsDep) -> None:
+    """Allow the request only when the caller holds the ``Admin`` app role.
+
+    Enforced when ``settings.environment`` is ``production``. Local and
+    docker-compose runs have no sign-in in front of them, so every caller
+    is treated as an admin there. In production the roles come from the
+    ``x-ms-client-principal`` header that Container Apps Easy Auth injects
+    on the frontend (replacing any client-supplied copy) and the frontend
+    proxy forwards. A missing or unreadable principal gets 401; a
+    principal without the role gets 403.
+    """
+    if settings.environment != Environment.PRODUCTION:
+        return
+    roles = _principal_roles(request.headers.get(_CLIENT_PRINCIPAL_HEADER, ""))
+    if roles is not None and ADMIN_APP_ROLE in roles:
+        return
+    reason = "not_signed_in" if roles is None else "missing_admin_role"
+    logger.warning(
+        "admin request denied",
+        extra={
+            "operation": "require_admin",
+            "reason": reason,
+            "path": request.scope.get("path", ""),
+            "user_id": get_user_id(request),
+        },
+    )
+    if roles is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign-in required."
+        )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"The {ADMIN_APP_ROLE} role is required.",
+    )
+
+
 __all__ = [
+    "ADMIN_APP_ROLE",
     "AgentsProviderDep",
     "CredentialDep",
     "CredentialProviderDep",
@@ -299,6 +418,7 @@ __all__ = [
     "SearchProviderDep",
     "SettingsDep",
     "UserIdDep",
+    "UserNameDep",
     "get_agents_provider",
     "get_app_settings",
     "get_credential",
@@ -308,4 +428,6 @@ __all__ = [
     "get_runtime_overrides",
     "get_search_provider",
     "get_user_id",
+    "get_user_name",
+    "require_admin",
 ]

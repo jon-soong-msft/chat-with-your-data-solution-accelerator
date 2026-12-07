@@ -31,8 +31,13 @@ body,
  * fall back to 100vh (which double-scrolls the page once a horizontal
  * scrollbar appears). Continue the chain here so the shell can use
  * height:100% and own its own overflow.
+ *
+ * Scoped to the provider under #root: Fluent copies the provider's
+ * className onto the portal mount nodes it appends to <body> (toasts,
+ * menus, tooltips). Those nodes carry the provider background and sit
+ * above the app, so at full height they would hide the whole page.
  */
-.appFluentRoot {
+#root > .appFluentRoot {
   height: 100%;
 }
 

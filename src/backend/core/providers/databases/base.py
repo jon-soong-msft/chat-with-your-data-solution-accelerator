@@ -26,10 +26,12 @@ from azure.core.credentials_async import AsyncTokenCredential
 from backend.core.settings import AppSettings
 from backend.core.types import (
     AdminAuditEntry,
+    AdminAuditRecord,
     ChatMessage,
     Conversation,
     MessageRecord,
     RuntimeConfig,
+    UserAuditEntry,
 )
 
 
@@ -148,12 +150,12 @@ class BaseDatabaseClient(ABC):
     # Admin audit log
     #
     # Append-only audit row written by the admin router after every
-    # successful `PATCH /api/admin/config`. The router
-    # populates `actor / action / before / after`; the storage layer
-    # assigns the row id + `created_at` on persist so callers fire
-    # and forget without minting timestamps. Errors propagate -- the
-    # PATCH route would rather surface a 500 than silently drop the
-    # audit row.
+    # successful admin mutation (configuration PATCH, document upload /
+    # URL ingest / reprocess / delete). The router populates the entry;
+    # the storage layer assigns the row id + `created_at` on persist so
+    # callers fire and forget without minting timestamps. Errors
+    # propagate -- the router decides whether a failed audit write is
+    # best-effort.
 
     @abstractmethod
     async def write_admin_audit(self, entry: AdminAuditEntry) -> None:
@@ -162,6 +164,26 @@ class BaseDatabaseClient(ABC):
         (mirrors `add_message`). Idempotency is **not** required:
         the audit log is append-only by design, and two PATCHes
         with identical bodies are still two distinct events.
+        """
+
+    @abstractmethod
+    async def list_admin_audit(self, limit: int) -> Sequence[AdminAuditRecord]:
+        """Return the `limit` most recent admin audit rows, newest
+        first. Rows written before an entry field existed come back
+        with that field's default (for example an empty
+        `actor_name`). Must be side-effect free."""
+
+    # User audit log
+    #
+    # Append-only audit row for user actions (chat deletion, blocked
+    # message), kept separate from the admin audit log. Same
+    # fire-and-forget contract as `write_admin_audit`.
+
+    @abstractmethod
+    async def write_user_audit(self, entry: UserAuditEntry) -> None:
+        """Append `entry` to the user audit log. The storage layer
+        assigns the row id + `created_at` (ISO-8601 UTC) on persist.
+        Append-only: identical entries are still distinct events.
         """
 
     # Lifecycle

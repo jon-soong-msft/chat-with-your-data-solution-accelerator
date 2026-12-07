@@ -5,11 +5,22 @@ from typing import Any, AsyncIterator, Sequence
 import pytest
 
 from backend.core.pipelines import chat as chat_module
-from backend.core.pipelines.chat import KB_SEARCH_NARRATION, RaiScreener, run_chat
+from backend.core.pipelines.chat import (
+    KB_SEARCH_NARRATION,
+    InputBlockCode,
+    RaiScreener,
+    run_chat,
+)
 from backend.core.providers.orchestrators.base import OrchestratorBase
 from backend.core.tools.content_safety import ContentSafetyVerdict
 from backend.core.tools.post_prompt import ValidationResult
 from backend.core.types import ChatMessage, OrchestratorEvent
+
+
+def test_input_block_codes_keep_their_wire_values() -> None:
+    """Clients and the user audit log read these codes as bare strings."""
+    assert {code.value for code in InputBlockCode} == {"content_safety", "rai_blocked"}
+
 
 # ---------------------------------------------------------------------------
 # Fakes

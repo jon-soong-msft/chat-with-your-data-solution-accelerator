@@ -21,12 +21,16 @@ Design rules (binding):
 
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Any, cast
 
 import json
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+#: Persona package used when `CWYD_PERSONA` is unset or blank.
+DEFAULT_PERSONA_ID = "default"
 
 # Cross-cutting enums
 
@@ -373,6 +377,100 @@ class OrchestratorSettings(BaseSettings):
     name: OrchestratorName | str = OrchestratorName.AGENT_FRAMEWORK
 
 
+class WebSearchSettings(BaseSettings):
+    """Domain-restricted web search for the `agent_framework` orchestrator.
+
+    Reads: CWYD_WEB_SEARCH_ALLOWED_DOMAINS.
+
+    `allowed_domains` is the allow-list handed to the Foundry web search
+    tool (`WebSearchToolFilters.allowed_domains`); results from any other
+    site are never returned. An empty list disables web search entirely,
+    so a deployment opts in only by naming the sites it trusts. Runtime
+    tunable (`CWYD_` namespace) because the list is scenario data, not an
+    infra-pinned value. The `langgraph` orchestrator has no hosted tools
+    and ignores this setting.
+
+    Accepts a comma-separated string (the env-var shape), a JSON-style
+    list, or an already-parsed list. Entries are trimmed, lower-cased,
+    stripped of any scheme / path, and de-duplicated in order.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="CWYD_WEB_SEARCH_", extra="ignore")
+
+    # `NoDecode` keeps pydantic-settings from JSON-decoding the env value
+    # before the `mode="before"` validator splits the comma-separated form.
+    allowed_domains: Annotated[list[str], NoDecode] = Field(default_factory=list)
+
+    @field_validator("allowed_domains", mode="before")
+    @classmethod
+    def _split_allowed_domains(cls, raw: object) -> list[str]:
+        items: list[str]
+        if raw is None:
+            items = []
+        elif isinstance(raw, str):
+            stripped = raw.strip()
+            items = []
+            if stripped.startswith("[") and stripped.endswith("]"):
+                try:
+                    parsed = json.loads(stripped)
+                except json.JSONDecodeError:
+                    parsed = None
+                if isinstance(parsed, list):
+                    items = [str(item) for item in cast(list[Any], parsed)]
+            if not items and stripped and not stripped.startswith("["):
+                items = stripped.split(",")
+        elif isinstance(raw, (list, tuple)):
+            items = [str(item) for item in cast("list[Any] | tuple[Any, ...]", raw)]
+        else:
+            raise ValueError(
+                "CWYD_WEB_SEARCH_ALLOWED_DOMAINS must be a comma-separated "
+                "string or list."
+            )
+        domains: list[str] = []
+        for item in items:
+            domain = item.strip().lower()
+            domain = domain.split("://", 1)[-1].split("/", 1)[0]
+            if domain and domain not in domains:
+                domains.append(domain)
+        return domains
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.allowed_domains)
+
+
+class PersonaSettings(BaseSettings):
+    """Persona package selection (see `backend.core.persona`).
+
+    Reads: CWYD_PERSONA, CWYD_PERSONAS_DIR.
+
+    `persona` names a folder under the repository's `personas/` directory
+    (default `default`); `personas_dir` moves that directory (the container
+    images set it). Runtime tunable (`CWYD_` namespace) because the
+    persona is scenario data, not an infra-pinned value. A blank
+    `CWYD_PERSONA` selects the default persona.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="CWYD_", extra="ignore")
+
+    persona: str = Field(default=DEFAULT_PERSONA_ID, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    personas_dir: Path | None = None
+
+    @field_validator("persona", mode="before")
+    @classmethod
+    def _blank_is_default(cls, raw: object) -> object:
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return DEFAULT_PERSONA_ID
+        return raw.strip() if isinstance(raw, str) else raw
+
+    @field_validator("personas_dir", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, raw: object) -> object:
+        if isinstance(raw, str) and not raw.strip():
+            return None
+        return raw
+
+
 class ContentSafetySettings(BaseSettings):
     """Azure AI Content Safety guardrail.
 
@@ -520,6 +618,8 @@ class AppSettings(BaseSettings):
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
     network: NetworkSettings = Field(default_factory=NetworkSettings)
     orchestrator: OrchestratorSettings = Field(default_factory=OrchestratorSettings)
+    web_search: WebSearchSettings = Field(default_factory=WebSearchSettings)
+    persona: PersonaSettings = Field(default_factory=PersonaSettings)
     speech: SpeechSettings = Field(default_factory=SpeechSettings)
     content_safety: ContentSafetySettings = Field(default_factory=ContentSafetySettings)
     document_intelligence: DocumentIntelligenceSettings = Field(
@@ -555,8 +655,10 @@ __all__ = [
     "ObservabilitySettings",
     "OpenAISettings",
     "OrchestratorSettings",
+    "PersonaSettings",
     "SearchSettings",
     "SpeechSettings",
     "StorageSettings",
+    "WebSearchSettings",
     "get_settings",
 ]

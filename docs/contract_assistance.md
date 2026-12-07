@@ -20,7 +20,7 @@ The following is the Chat With Your Data configuration that we suggest to optimi
 
 - **Azure AI Search semantic ranking**: Enable semantic ranking so Azure AI Search surfaces the most relevant contract passages for each query.
 - **Top K 15**: Retrieve the top 15 most relevant chunks so the assistant has enough context to answer precisely without diluting relevance.
-- **Azure OpenAI gpt-5.4-mini model**: The solution deploys the Azure OpenAI gpt-5.4-mini model for advanced natural language processing. This model handles complex legal queries and produces detailed, contextually appropriate responses.
+- **Azure OpenAI gpt-5.6-sol model**: The solution deploys the Azure OpenAI gpt-5.6-sol model for advanced natural language processing. This model handles complex legal queries and produces detailed, contextually appropriate responses.
 
 By applying this configuration, you can improve the efficiency, accuracy, and overall performance of the Chat With Your Data Contract Review and Summarization Assistant, so it meets the expectations of professionals.
 
@@ -28,25 +28,23 @@ By applying this configuration, you can improve the efficiency, accuracy, and ov
 
 Configure the assistant from the admin **Configuration** page in the web app:
 
-- Set **Assistant Type** to **Contract Assistant** to load the contract persona into the editable answering prompt.
-- Enable **semantic search**.
-- Set **Top K** to `15`.
+- Set **Assistant type** to `contract assistant` to load the contract persona into the editable **System prompt**.
+- Turn on **Use semantic search**.
+- Set **Search top K** to `15`.
 - Save the configuration.
 
-The gpt-5.4-mini chat model is selected at deployment time through the `azd` environment, so no runtime change is required.
+The gpt-5.6-sol chat model is selected at deployment time through the `azd` environment, so no runtime change is required.
 
 ## Admin Configuration
-The admin **Configuration** page includes an **Assistant Type** dropdown. The options are:
+The admin **Configuration** page includes an **Assistant type** dropdown with three options:
 
-- **Default**: the default Chat With Your Data persona.
+- `default`: the default Chat With Your Data persona.
+- `contract assistant`: the Contract Review and Summarization Assistant persona.
+- `employee assistant`: the HR persona described in [Employee Assistant](employee_assistance.md).
 
-![UnSelected](images/cwyd_admin_contract_unselected.png)
+![Assistant type set to contract assistant, with the contract persona loaded into the System prompt field](images/screenshot-assistant-type-contract.png)
 
-- **Contract Assistant**: the Contract Review and Summarization Assistant persona.
-
-![Checked](images/cwyd_admin_contract_selected.png)
-
-Selecting "Contract Assistant" loads the contract persona into the answering-prompt field, and selecting the default loads the default persona. If you have edited the answering prompt, changing the dropdown overwrites your edits with the selected persona. Ensure you **Save the Configuration** after making this change.
+Selecting `contract assistant` loads the contract persona into the **System prompt** field, and selecting `default` loads the default persona. If you have edited the system prompt, changing the dropdown overwrites your edits with the selected persona. Select **Save** after making this change.
 
 ## Contract Review and Summarization Assistant Prompt
 The contract persona instructs the assistant to answer from the retrieved documents, list documents as a table, and summarize each contract with a consistent shape: parties, key dates, obligations, and terms. The persona carries the behavioral instructions only; the solution injects the retrieved sources and enforces citations automatically.

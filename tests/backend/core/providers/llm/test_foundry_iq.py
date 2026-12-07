@@ -30,7 +30,7 @@ COSMOS_ENV: dict[str, str] = {
     "AZURE_COSMOS_ENDPOINT": "https://cosmos-cwyd001.documents.azure.com:443/",
     "AZURE_AI_PROJECT_ENDPOINT": "https://foundry-cwyd001.services.ai.azure.com/api/projects/p1",
     "AZURE_AI_SERVICES_ENDPOINT": "https://foundry-cwyd001.cognitiveservices.azure.com/",
-    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.1",
+    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.6-sol",
     "AZURE_OPENAI_EMBEDDING_DEPLOYMENT": "text-embedding-3-small",
 }
 
@@ -138,7 +138,7 @@ async def test_chat_calls_openai_with_resolved_deployment(
     assert reply.role == "assistant"
     assert reply.content == "hello world"
     call = openai.chat.completions.create.await_args
-    assert call.kwargs["model"] == "gpt-5.1"
+    assert call.kwargs["model"] == "gpt-5.6-sol"
     assert call.kwargs["messages"] == [{"role": "user", "content": "hi"}]
 
 
@@ -158,12 +158,12 @@ async def test_chat_passes_temperature_and_max_completion_tokens(
     )
     await provider.chat(
         [ChatMessage(role="user", content="hi")],
-        deployment="gpt-5.1-mini",
+        deployment="gpt-5.6-luna",
         temperature=0.2,
         max_tokens=128,
     )
     call = openai.chat.completions.create.await_args
-    assert call.kwargs["model"] == "gpt-5.1-mini"
+    assert call.kwargs["model"] == "gpt-5.6-luna"
     assert call.kwargs["temperature"] == 0.2
     assert call.kwargs["max_completion_tokens"] == 128
     assert "max_tokens" not in call.kwargs
@@ -521,7 +521,7 @@ async def test_complete_routes_to_chat_for_default_deployment(
 
     assert [(e.channel, e.content) for e in events] == [("answer", "hi back")]
     # Confirms chat() (non-streaming) was called, not reason() (streaming).
-    assert openai.chat.completions.create.await_args.kwargs["model"] == "gpt-5.1"
+    assert openai.chat.completions.create.await_args.kwargs["model"] == "gpt-5.6-sol"
     assert "stream" not in openai.chat.completions.create.await_args.kwargs
 
 
@@ -581,7 +581,7 @@ async def test_complete_streams_reasoning_for_explicit_deployment_when_supported
     events = [
         ev
         async for ev in provider.complete(
-            [ChatMessage(role="user", content="hi")], deployment="gpt-5.1"
+            [ChatMessage(role="user", content="hi")], deployment="gpt-5.6-sol"
         )
     ]
 
@@ -590,7 +590,7 @@ async def test_complete_streams_reasoning_for_explicit_deployment_when_supported
         ("reasoning", "step b"),
         ("answer", "Answer."),
     ]
-    assert responses_create.await_args.kwargs["model"] == "gpt-5.1"
+    assert responses_create.await_args.kwargs["model"] == "gpt-5.6-sol"
     assert responses_create.await_args.kwargs["stream"] is True
 
 
@@ -612,13 +612,13 @@ async def test_complete_uses_chat_with_explicit_override_when_model_lacks_reason
     events = [
         ev
         async for ev in provider.complete(
-            [ChatMessage(role="user", content="hi")], deployment="gpt-5.1"
+            [ChatMessage(role="user", content="hi")], deployment="gpt-5.6-sol"
         )
     ]
 
     assert [(e.channel, e.content) for e in events] == [("answer", "plain")]
     # chat() was called with the explicit override.
-    assert openai.chat.completions.create.await_args.kwargs["model"] == "gpt-5.1"
+    assert openai.chat.completions.create.await_args.kwargs["model"] == "gpt-5.6-sol"
 
 
 @pytest.mark.asyncio
@@ -711,12 +711,12 @@ async def test_complete_streams_reasoning_when_model_supports_it(
         ("reasoning", "weighing the options "),
         ("answer", "Final answer."),
     ]
-    # Capability detected against the ANSWER deployment (gpt-5.1); the
+    # Capability detected against the ANSWER deployment (gpt-5.6-sol); the
     # answer streams through the Responses API with the summary
     # requested -- this is what makes the answer model emit reasoning.
-    provider.supports_reasoning.assert_awaited_once_with("gpt-5.1")
+    provider.supports_reasoning.assert_awaited_once_with("gpt-5.6-sol")
     call = responses_create.await_args
-    assert call.kwargs["model"] == "gpt-5.1"
+    assert call.kwargs["model"] == "gpt-5.6-sol"
     assert call.kwargs["stream"] is True
     assert call.kwargs["reasoning"] == {"effort": "medium", "summary": "auto"}
 
@@ -742,7 +742,7 @@ async def test_complete_uses_chat_when_model_lacks_reasoning(
     ]
 
     assert [(e.channel, e.content) for e in events] == [("answer", "plain answer")]
-    provider.supports_reasoning.assert_awaited_once_with("gpt-5.1")
+    provider.supports_reasoning.assert_awaited_once_with("gpt-5.6-sol")
     openai.responses.create.assert_not_awaited()
     assert "stream" not in openai.chat.completions.create.await_args.kwargs
 
@@ -846,7 +846,7 @@ async def test_chat_logs_and_reraises_on_openai_api_error(
 
     record = _find_record(caplog, "chat")
     assert record.provider == "foundry_iq"
-    assert record.deployment == "gpt-5.1"
+    assert record.deployment == "gpt-5.6-sol"
     chat_completions.create.assert_awaited_once()
 
 
@@ -881,7 +881,7 @@ async def test_chat_stream_logs_and_reraises_on_create_api_error(
 
     record = _find_record(caplog, "chat_stream_create")
     assert record.provider == "foundry_iq"
-    assert record.deployment == "gpt-5.1"
+    assert record.deployment == "gpt-5.6-sol"
 
 
 @pytest.mark.asyncio
@@ -934,7 +934,7 @@ async def test_chat_stream_logs_and_reraises_on_iteration_api_error(
     assert [c.content for c in chunks] == ["hel"]
     record = _find_record(caplog, "chat_stream_iter")
     assert record.provider == "foundry_iq"
-    assert record.deployment == "gpt-5.1"
+    assert record.deployment == "gpt-5.6-sol"
 
 
 @pytest.mark.asyncio
@@ -1109,7 +1109,7 @@ async def test_supports_reasoning_probes_once_and_caches_true(
     assert second is True
     responses_create.assert_awaited_once()
     call = responses_create.await_args
-    assert call.kwargs["model"] == "gpt-5.1"
+    assert call.kwargs["model"] == "gpt-5.6-sol"
     assert call.kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
     assert call.kwargs["stream"] is False
     assert call.kwargs["max_output_tokens"] == 256
@@ -1144,7 +1144,7 @@ async def test_supports_reasoning_caches_false_on_reasoning_rejection(
     assert second is False
     responses_create.assert_awaited_once()
     record = _find_record(caplog, "supports_reasoning", level="INFO")
-    assert record.deployment == "gpt-5.1"
+    assert record.deployment == "gpt-5.6-sol"
 
 
 @pytest.mark.asyncio
@@ -1175,7 +1175,7 @@ async def test_supports_reasoning_does_not_cache_transient_failure(
     assert second is True
     assert responses_create.await_count == 2
     record = _find_record(caplog, "supports_reasoning", level="WARNING")
-    assert record.deployment == "gpt-5.1"
+    assert record.deployment == "gpt-5.6-sol"
 
 
 def test_is_reasoning_unsupported_classifies_param_and_message() -> None:

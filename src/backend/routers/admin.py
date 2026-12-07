@@ -18,14 +18,22 @@ Operator surface for the v2 backend. Exposes:
   channel so PATCHes are visible immediately.
 
 * the document write routes (upload, URL ingest, reprocess, delete)
-  that fan work onto the ingestion pipeline.
+  that fan work onto the ingestion pipeline, and
+  ``GET /api/admin/documents/status`` which reports where each stored
+  document is in that pipeline.
 
-Every route resolves the caller through
-:data:`backend.dependencies.UserIdDep`, which reads the
-``x-ms-client-principal-id`` header and returns the caller's GUID when
-it is present and well-formed, or the anonymous default GUID otherwise.
-There is no role gate and no Easy Auth requirement -- the router never
-rejects a request on identity grounds.
+* ``GET /api/admin/activity`` -- the admin activity log: recent admin
+  actions from the admin audit log, newest first, with who acted and
+  when.
+
+Every route requires the ``Admin`` app role through the router-level
+:func:`backend.dependencies.require_admin` dependency: in production a
+caller without an Easy Auth principal gets 401 and one without the role
+gets 403; local runs skip the check. Every successful mutation
+(configuration PATCH, document upload / URL ingest / reprocess / delete)
+appends an admin audit row naming the caller, resolved through
+:data:`backend.dependencies.UserIdDep` and
+:data:`backend.dependencies.UserNameDep`.
 """
 
 import logging
@@ -34,9 +42,11 @@ from typing import Annotated, Any
 from fastapi import (
     APIRouter,
     Body,
+    Depends,
     File,
     HTTPException,
     Path,
+    Query,
     Request,
     UploadFile,
     status,
@@ -51,6 +61,8 @@ from backend.dependencies import (
     SearchProviderDep,
     SettingsDep,
     UserIdDep,
+    UserNameDep,
+    require_admin,
 )
 from backend.core.agents.definitions import CWYD_DEFAULT_BODY
 from backend.core.agents.presets import (
@@ -59,14 +71,18 @@ from backend.core.agents.presets import (
     DEFAULT_POST_ANSWERING_FILTER_MESSAGE,
     DEFAULT_POST_ANSWERING_PROMPT,
 )
-from backend.core.types import AdminAuditEntry, RuntimeConfig
+from backend.core.types import AdminAuditAction, AdminAuditEntry, RuntimeConfig
 from backend.models.admin import (
+    ADMIN_ACTIVITY_DEFAULT_LIMIT,
+    ADMIN_ACTIVITY_MAX_LIMIT,
     APP_VERSION,
+    AdminActivityResponse,
     AdminConfig,
     AdminStatus,
     ConfigSource,
     DeleteDocumentResponse,
     EffectiveAdminConfig,
+    IngestionStatusResponse,
     IngestUrlRequest,
     IngestUrlResponse,
     ListDocumentsResponse,
@@ -77,7 +93,9 @@ from backend.models.admin import (
 )
 from backend.models.errors import ErrorResponse
 from backend.services.admin import (
+    build_admin_activity_entry,
     host_only,
+    record_admin_audit,
     resolve_effective_config,
     utcnow_iso,
     validate_prompt_with_rai,
@@ -86,13 +104,25 @@ from backend.services.files import delete_document
 from backend.services.ingestion import (
     UploadRejected,
     ingest_url,
+    list_ingestion_status,
     reprocess_all,
     upload_document,
     validate_upload,
 )
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/admin", tags=["admin"])
+router = APIRouter(
+    prefix="/api/admin",
+    tags=["admin"],
+    dependencies=[Depends(require_admin)],
+    responses={
+        401: {"model": ErrorResponse, "description": "Caller is not signed in."},
+        403: {
+            "model": ErrorResponse,
+            "description": "Caller does not hold the Admin app role.",
+        },
+    },
+)
 
 
 # Routes
@@ -139,6 +169,7 @@ async def status_endpoint(
         search_enabled=bool(settings.search.endpoint),
         app_insights_enabled=bool(obs_conn),
         cors_origins=list(settings.network.cors_origins),
+        web_search_allowed_domains=list(settings.web_search.allowed_domains),
         version=APP_VERSION,
     )
 
@@ -291,6 +322,7 @@ async def patch_config_endpoint(
     request: Request,
     db: DatabaseClientDep,
     user_id: UserIdDep,
+    user_name: UserNameDep,
     agents: AgentsProviderDep,
     payload: Annotated[dict[str, Any], Body(...)],
 ) -> RuntimeConfig:
@@ -392,34 +424,60 @@ async def patch_config_endpoint(
     # rebinds visible-or-not, never half-applied.
     request.app.state.runtime_overrides = merged
 
-    # Audit hook. Fire-and-forget append to the
-    # `admin_audit` log so a future forensic query can answer
-    # who / what / before / after for every successful PATCH.
-    # **Best-effort policy**: a failure here MUST NOT roll back
-    # the PATCH -- the override is already persisted AND
-    # live-reloaded; surfacing 500 to the operator would mislead
-    # them into retrying a PATCH that actually succeeded. The
-    # failure is logged so the gap is observable in App Insights.
-    try:
-        await db.write_admin_audit(
-            AdminAuditEntry(
-                actor=user_id,
-                action="patch_config",
-                before=before,
-                after=merged,
-            )
-        )
-    except Exception:
-        logger.exception(
-            "write_admin_audit failed; PATCH succeeded but audit row missing",
-            extra={
-                "operation": "write_admin_audit",
-                "actor": user_id,
-                "action": "patch_config",
-            },
-        )
+    # Audit hook: append who / what / before / after for this PATCH to
+    # the admin audit log. Best-effort -- the override is already
+    # persisted AND live-reloaded, so a failed audit write must not
+    # surface a 500 that would mislead the operator into retrying a
+    # PATCH that actually succeeded (see `record_admin_audit`).
+    await record_admin_audit(
+        db,
+        AdminAuditEntry(
+            actor=user_id,
+            actor_name=user_name,
+            action=AdminAuditAction.PATCH_CONFIG,
+            before=before,
+            after=merged,
+        ),
+    )
 
     return merged
+
+
+# GET /api/admin/activity -- the admin activity log: recent admin audit
+# rows, newest first, shaped for display (configuration changes reduced
+# to the fields they set or cleared).
+
+
+@router.get(
+    "/activity",
+    response_model=AdminActivityResponse,
+    summary="List admin activity",
+    description=(
+        "Return the most recent admin actions from the admin audit log, "
+        "newest first: configuration changes and document uploads, URL "
+        "ingests, reprocess runs, and deletions, each with who acted and "
+        "when."
+    ),
+)
+async def list_admin_activity_endpoint(
+    db: DatabaseClientDep,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=ADMIN_ACTIVITY_MAX_LIMIT,
+            description="Maximum number of entries to return, newest first.",
+        ),
+    ] = ADMIN_ACTIVITY_DEFAULT_LIMIT,
+) -> AdminActivityResponse:
+    """List recent admin actions, newest first.
+
+    A database outage propagates to the app-level handlers in
+    :mod:`backend.app`, which sanitise it into a 503 response.
+    """
+    records = await db.list_admin_audit(limit)
+    entries = [build_admin_activity_entry(record) for record in records]
+    return AdminActivityResponse(entries=entries, total=len(entries))
 
 
 # GET /api/admin/documents -- list every distinct source currently indexed,
@@ -479,6 +537,56 @@ async def list_documents_endpoint(
     )
 
 
+# GET /api/admin/documents/status -- where every stored document is in the
+# ingestion pipeline. Feeds the admin UI's animated ingestion tracker.
+
+
+@router.get(
+    "/documents/status",
+    response_model=IngestionStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Report document ingestion progress",
+    description=(
+        "List every document in the documents container with its current "
+        "ingestion stage (queued, extracting, chunking, embedding, indexing, "
+        "indexed, empty, or failed), newest activity first. Responds 503 "
+        "when no documents container is configured."
+    ),
+    responses={
+        503: {
+            "model": ErrorResponse,
+            "description": "Documents container not configured.",
+        },
+    },
+)
+async def ingestion_status_endpoint(
+    settings: SettingsDep,
+    credential: CredentialDep,
+    _user: UserIdDep,
+) -> IngestionStatusResponse:
+    """Report where every stored document is in the ingestion pipeline.
+
+    Delegates to :func:`backend.services.ingestion.list_ingestion_status`,
+    which decodes the progress stamps the upload route and the
+    ``batch_push`` worker write onto each source blob's metadata.
+
+    Status surface:
+
+    * ``200`` + :class:`IngestionStatusResponse` -- always when storage
+      is configured, including an empty container (``documents=[]``).
+    * ``503`` when the deployment has no documents container.
+    * Upstream ``AzureError`` propagates to the app-level handlers in
+      :mod:`backend.app`, which sanitise it into a 503.
+    """
+    if not settings.storage.documents_container:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Documents container is not configured for this deployment.",
+        )
+    statuses = await list_ingestion_status(settings=settings, credential=credential)
+    return IngestionStatusResponse(documents=statuses, total=len(statuses))
+
+
 # DELETE /api/admin/documents/{source} -- remove every indexed chunk attached
 # to the given source (filename or URL set at ingestion time).
 
@@ -511,7 +619,9 @@ async def delete_document_endpoint(
     settings: SettingsDep,
     credential: CredentialDep,
     search: SearchProviderDep,
-    _user: UserIdDep,
+    db: DatabaseClientDep,
+    user_id: UserIdDep,
+    user_name: UserNameDep,
 ) -> DeleteDocumentResponse:
     """Delete a document's indexed chunks **and** its source blob.
 
@@ -572,7 +682,18 @@ async def delete_document_endpoint(
             "blob_deleted": blob_deleted,
         },
     )
-    return DeleteDocumentResponse(deleted=deleted, blob_deleted=blob_deleted)
+    response = DeleteDocumentResponse(deleted=deleted, blob_deleted=blob_deleted)
+    await record_admin_audit(
+        db,
+        AdminAuditEntry(
+            actor=user_id,
+            actor_name=user_name,
+            action=AdminAuditAction.DELETE_DOCUMENT,
+            target=source,
+            metadata=response.model_dump(mode="json"),
+        ),
+    )
+    return response
 
 
 # POST /api/admin/documents/url -- download one URL, store it as a blob, and
@@ -604,7 +725,9 @@ async def ingest_url_endpoint(
     body: IngestUrlRequest,
     settings: SettingsDep,
     credential: CredentialDep,
-    _user: UserIdDep,
+    db: DatabaseClientDep,
+    user_id: UserIdDep,
+    user_name: UserNameDep,
 ) -> IngestUrlResponse:
     """Download ``body.url`` and ingest its content like an uploaded file.
 
@@ -640,11 +763,22 @@ async def ingest_url_endpoint(
                 "(documents container / doc-processing queue)."
             ),
         )
-    return await ingest_url(
+    receipt = await ingest_url(
         body,
         settings=settings,
         credential=credential,
     )
+    await record_admin_audit(
+        db,
+        AdminAuditEntry(
+            actor=user_id,
+            actor_name=user_name,
+            action=AdminAuditAction.INGEST_URL,
+            target=body.url,
+            metadata=receipt.model_dump(mode="json"),
+        ),
+    )
+    return receipt
 
 
 # POST /api/admin/documents -- multipart file upload. Writes to the source
@@ -685,7 +819,9 @@ async def ingest_url_endpoint(
 async def upload_document_endpoint(
     settings: SettingsDep,
     credential: CredentialDep,
-    _user: UserIdDep,
+    db: DatabaseClientDep,
+    user_id: UserIdDep,
+    user_name: UserNameDep,
     file: Annotated[UploadFile, File(...)],
 ) -> UploadResponse:
     """Upload a single document and enqueue it for indexing.
@@ -720,12 +856,23 @@ async def upload_document_endpoint(
         validate_upload(filename, len(content), settings=settings)
     except UploadRejected as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    return await upload_document(
+    receipt = await upload_document(
         filename=filename,
         content=content,
         settings=settings,
         credential=credential,
     )
+    await record_admin_audit(
+        db,
+        AdminAuditEntry(
+            actor=user_id,
+            actor_name=user_name,
+            action=AdminAuditAction.UPLOAD_DOCUMENT,
+            target=filename,
+            metadata={**receipt.model_dump(mode="json"), "size_bytes": len(content)},
+        ),
+    )
+    return receipt
 
 
 # POST /api/admin/documents/reprocess -- re-fan every blob in the documents
@@ -755,7 +902,9 @@ async def upload_document_endpoint(
 async def reprocess_all_endpoint(
     settings: SettingsDep,
     credential: CredentialDep,
-    _user: UserIdDep,
+    db: DatabaseClientDep,
+    user_id: UserIdDep,
+    user_name: UserNameDep,
 ) -> ReprocessResponse:
     """Fan every blob in the documents container out to the push queue.
 
@@ -779,7 +928,17 @@ async def reprocess_all_endpoint(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=("Document storage is not configured for this deployment."),
         )
-    return await reprocess_all(settings=settings, credential=credential)
+    receipt = await reprocess_all(settings=settings, credential=credential)
+    await record_admin_audit(
+        db,
+        AdminAuditEntry(
+            actor=user_id,
+            actor_name=user_name,
+            action=AdminAuditAction.REPROCESS_DOCUMENTS,
+            metadata=receipt.model_dump(mode="json"),
+        ),
+    )
+    return receipt
 
 
 __all__ = [

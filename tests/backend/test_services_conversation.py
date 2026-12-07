@@ -1,8 +1,9 @@
 """Unit tests for ``backend.services.conversation``."""
 
+import logging
 from collections.abc import AsyncIterator
 from typing import cast
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import Request
@@ -11,6 +12,7 @@ from backend.core.agents.presets import (
     DEFAULT_POST_ANSWERING_FILTER_MESSAGE,
     DEFAULT_POST_ANSWERING_PROMPT,
 )
+from backend.core.pipelines.chat import InputBlockCode
 from backend.core.providers.databases.base import BaseDatabaseClient
 from backend.core.providers.llm.base import BaseLLMProvider
 from backend.core.tools.post_prompt import PostPromptValidator
@@ -23,13 +25,17 @@ from backend.core.types import (
     OrchestratorChannel,
     OrchestratorEvent,
     RuntimeConfig,
+    UserAuditAction,
+    UserAuditEntry,
 )
 from backend.models.conversation import ConversationResponse
 from backend.services.conversation import (
+    audit_blocked_input,
     build_post_prompt_validator,
     collect_response,
     persist_turn,
     persisting_sse_stream,
+    record_user_audit,
 )
 from backend.services.sse import format_sse
 
@@ -616,3 +622,110 @@ async def test_persisting_sse_stream_swallows_persist_failure() -> None:
     # so no conversation control frame follows and nothing propagates.
     assert frames == [format_sse(events[0])]
     assert all(not frame.startswith(b"event: conversation") for frame in frames)
+
+
+# ---------------------------------------------------------------------------
+# User audit: record_user_audit + audit_blocked_input
+# ---------------------------------------------------------------------------
+
+
+def _audit_db(write: AsyncMock | None = None) -> MagicMock:
+    db = MagicMock(spec=BaseDatabaseClient)
+    db.write_user_audit = write or AsyncMock(return_value=None)
+    return db
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"code": InputBlockCode.CONTENT_SAFETY, "triggered": ["Hate"]},
+        {"code": InputBlockCode.RAI_BLOCKED},
+        {"code": "content_safety", "triggered": ["Violence"]},
+    ],
+    ids=["content-safety", "rai", "bare-string-code"],
+)
+async def test_audit_blocked_input_records_block_and_forwards_event(
+    metadata: dict[str, object],
+) -> None:
+    blocked = OrchestratorEvent(
+        channel=OrchestratorChannel.ERROR,
+        content="Input was blocked.",
+        metadata=metadata,
+    )
+    db = _audit_db()
+
+    out = [
+        event
+        async for event in audit_blocked_input(
+            _gen([blocked]),
+            db=cast(BaseDatabaseClient, db),
+            user_id="user-1",
+            user_name="user@contoso.example",
+            conversation_id="conv-9",
+            question="the blocked words",
+        )
+    ]
+
+    assert out == [blocked]
+    db.write_user_audit.assert_awaited_once()
+    entry = db.write_user_audit.await_args.args[0]
+    assert isinstance(entry, UserAuditEntry)
+    assert entry.action is UserAuditAction.BLOCKED_INPUT
+    assert entry.user_id == "user-1"
+    assert entry.user_name == "user@contoso.example"
+    assert entry.conversation_id == "conv-9"
+    assert entry.content == "the blocked words"
+    assert entry.metadata == metadata
+
+
+async def test_audit_blocked_input_ignores_other_events() -> None:
+    """Answers, reasoning, and non-guard errors (orchestrator failures)
+    pass through untouched and are not audited as blocked input."""
+    events = [
+        OrchestratorEvent(channel=OrchestratorChannel.REASONING, content="thinking"),
+        OrchestratorEvent(channel=OrchestratorChannel.ANSWER, content="hi"),
+        OrchestratorEvent(channel=OrchestratorChannel.ERROR, content="boom"),
+        OrchestratorEvent(
+            channel=OrchestratorChannel.ERROR,
+            content="other",
+            metadata={"code": "post_prompt_filtered"},
+        ),
+    ]
+    db = _audit_db()
+
+    out = [
+        event
+        async for event in audit_blocked_input(
+            _gen(events),
+            db=cast(BaseDatabaseClient, db),
+            user_id="user-1",
+            user_name="",
+            conversation_id=None,
+            question="hello",
+        )
+    ]
+
+    assert out == events
+    db.write_user_audit.assert_not_awaited()
+
+
+async def test_record_user_audit_logs_and_swallows_storage_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    db = _audit_db(AsyncMock(side_effect=RuntimeError("audit store down")))
+    entry = UserAuditEntry(
+        user_id="user-1",
+        action=UserAuditAction.DELETE_CONVERSATION,
+        conversation_id="conv-1",
+    )
+
+    with caplog.at_level(logging.ERROR, logger="backend.services.conversation"):
+        await record_user_audit(cast(BaseDatabaseClient, db), entry)
+
+    failure = next(
+        rec
+        for rec in caplog.records
+        if getattr(rec, "operation", None) == "write_user_audit"
+    )
+    assert getattr(failure, "user_id", None) == "user-1"
+    assert getattr(failure, "action", None) == UserAuditAction.DELETE_CONVERSATION

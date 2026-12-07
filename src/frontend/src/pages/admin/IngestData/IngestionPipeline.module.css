@@ -1,0 +1,872 @@
+/*
+ * Animated ingestion pipeline tracker. Colors, spacing and radii come
+ * from Fluent v9 design tokens; motion is purely CSS keyframes and is
+ * switched off under `prefers-reduced-motion`.
+ *
+ * Cards are collapsed to a single status row by default; expanding one
+ * reveals the station track.
+ *
+ * Visual language:
+ *   - connector "flowing"  -> packets stream toward the active station
+ *   - connector colour     -> outcome of the station it leads into (green
+ *                             done, amber warning, red failed)
+ *   - station  "active"    -> spinning arc + breathing halo
+ *   - station  "waiting"   -> slowly orbiting dashed ring (queued)
+ *   - station  "preparing" -> fast dashed ring (worker downloading the blob)
+ *   - station  "done"      -> filled, check badge pops in
+ *   - station  "warning"   -> amber, gentle wobble (retrying / no text)
+ *   - station  "failed"    -> red, one-off shake
+ *   - card     celebrate   -> sparkle burst + glow when indexing lands
+ */
+
+.panel {
+  --pipe-active: var(--colorBrandBackground);
+  --pipe-active-soft: var(--colorBrandBackground2);
+  --pipe-success: var(--colorPaletteGreenBackground3);
+  --pipe-success-soft: var(--colorPaletteGreenBackground1);
+  --pipe-warning: var(--colorPaletteDarkOrangeBackground3);
+  --pipe-warning-soft: var(--colorPaletteDarkOrangeBackground1);
+  --pipe-danger: var(--colorPaletteRedBackground3);
+  --pipe-danger-soft: var(--colorPaletteRedBackground1);
+  --pipe-idle: var(--colorNeutralStroke1);
+  --pipe-node-size: 40px;
+
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingVerticalM);
+  padding: var(--spacingVerticalL);
+  background: var(--colorNeutralBackground1);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusLarge);
+}
+
+.panelHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--spacingHorizontalM);
+}
+
+.panelTitle {
+  margin: 0;
+  font-size: var(--fontSizeBase500);
+  font-weight: var(--fontWeightSemibold);
+}
+
+.panelHint {
+  margin: var(--spacingVerticalXXS) 0 0;
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase200);
+}
+
+/* Live indicator ----------------------------------------------------- */
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacingHorizontalXS);
+  padding: 2px var(--spacingHorizontalS);
+  border-radius: var(--borderRadiusCircular);
+  font-size: var(--fontSizeBase100);
+  font-weight: var(--fontWeightSemibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--colorNeutralForeground3);
+  background: var(--colorNeutralBackground3);
+}
+
+.liveDot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--colorNeutralForeground4);
+}
+
+.live[data-live="true"] {
+  color: var(--colorPaletteGreenForeground1);
+  background: var(--pipe-success-soft);
+}
+
+.live[data-live="true"] .liveDot {
+  background: var(--colorPaletteGreenForeground1);
+}
+
+.live[data-live="true"] .liveDot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: inherit;
+  animation: ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+/* Filters + expand-all toolbar ----------------------------------------- */
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacingHorizontalS);
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacingHorizontalS);
+}
+
+.filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacingHorizontalXS);
+  padding: 4px var(--spacingHorizontalM);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusCircular);
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground2);
+  font: inherit;
+  font-size: var(--fontSizeBase200);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease,
+    color 120ms ease;
+}
+
+.filter:hover {
+  background: var(--colorNeutralBackground1Hover);
+}
+
+.filter:focus-visible {
+  outline: 2px solid var(--colorStrokeFocus2);
+  outline-offset: 1px;
+}
+
+.filter[aria-pressed="true"] {
+  border-color: var(--colorCompoundBrandStroke);
+  background: var(--pipe-active-soft);
+  color: var(--colorBrandForeground1);
+  font-weight: var(--fontWeightSemibold);
+}
+
+.filterCount {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: var(--borderRadiusCircular);
+  background: var(--colorNeutralBackground3);
+  font-size: var(--fontSizeBase100);
+  text-align: center;
+}
+
+.filter[data-filter="in_flight"] .filterCount {
+  background: var(--pipe-active-soft);
+  color: var(--colorBrandForeground1);
+}
+
+.filter[data-filter="indexed"] .filterCount {
+  background: var(--pipe-success-soft);
+  color: var(--colorPaletteGreenForeground1);
+}
+
+.filter[data-filter="attention"] .filterCount {
+  background: var(--pipe-danger-soft);
+  color: var(--colorPaletteRedForeground1);
+}
+
+.loadError {
+  margin: 0;
+  padding: var(--spacingVerticalS) var(--spacingHorizontalM);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--pipe-warning-soft);
+  color: var(--colorPaletteDarkOrangeForeground1);
+  font-size: var(--fontSizeBase200);
+}
+
+/* Empty state: three packets drifting along a rail ------------------- */
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacingVerticalM);
+  padding: var(--spacingVerticalXXL) var(--spacingHorizontalL);
+  border: 2px dashed var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusMedium);
+  color: var(--colorNeutralForeground3);
+  text-align: center;
+}
+
+.empty p {
+  margin: 0;
+}
+
+.emptyFlow {
+  position: relative;
+  width: 160px;
+  height: 10px;
+  border-radius: var(--borderRadiusCircular);
+  background: var(--colorNeutralBackground3);
+  overflow: hidden;
+}
+
+.emptyFlow span {
+  position: absolute;
+  top: 1px;
+  left: -10px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--colorBrandBackground);
+  opacity: 0.7;
+  animation: drift 3s linear infinite;
+}
+
+.emptyFlow span:nth-child(2) {
+  animation-delay: 1s;
+}
+
+.emptyFlow span:nth-child(3) {
+  animation-delay: 2s;
+}
+
+/* Cards -------------------------------------------------------------- */
+
+.cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingVerticalS);
+}
+
+.card {
+  --tone: var(--pipe-idle);
+  --tone-soft: var(--colorNeutralBackground3);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingVerticalM);
+  padding: var(--spacingVerticalS) var(--spacingHorizontalL);
+  padding-left: calc(var(--spacingHorizontalL) + 4px);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusLarge);
+  background: var(--colorNeutralBackground1);
+  overflow: hidden;
+  animation: cardIn 280ms ease-out both;
+  transition: box-shadow 200ms ease, border-color 200ms ease;
+}
+
+.card::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--tone);
+  transition: background-color 300ms ease;
+}
+
+.card[data-tone="active"] {
+  --tone: var(--pipe-active);
+  --tone-soft: var(--pipe-active-soft);
+}
+
+.card[data-tone="success"] {
+  --tone: var(--pipe-success);
+  --tone-soft: var(--pipe-success-soft);
+}
+
+.card[data-tone="warning"] {
+  --tone: var(--pipe-warning);
+  --tone-soft: var(--pipe-warning-soft);
+}
+
+.card[data-tone="danger"] {
+  --tone: var(--pipe-danger);
+  --tone-soft: var(--pipe-danger-soft);
+}
+
+/* A soft light sweep across cards that are still being worked on. */
+.card[data-inflight="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--tone-soft) 70%, transparent) 50%,
+    transparent 70%
+  );
+  background-size: 250% 100%;
+  animation: sweep 2.6s ease-in-out infinite;
+}
+
+.card[data-celebrate="true"] {
+  border-color: var(--pipe-success);
+  animation: glow 1.8s ease-out;
+}
+
+.cardHeader {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--spacingHorizontalM);
+}
+
+/* The whole summary row toggles the card; Retry sits beside it. */
+.cardToggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--spacingHorizontalM);
+  min-width: 0;
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  border-radius: var(--borderRadiusMedium);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cardToggle:focus-visible {
+  outline: 2px solid var(--colorStrokeFocus2);
+  outline-offset: 2px;
+}
+
+.chevron {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--colorNeutralForeground3);
+  font-size: 20px;
+  transition: transform 200ms ease, color 120ms ease;
+}
+
+.cardToggle:hover .chevron {
+  color: var(--colorBrandForeground1);
+}
+
+.card[data-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+
+.details {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingVerticalM);
+  padding-bottom: var(--spacingVerticalXS);
+  animation: reveal 220ms ease-out;
+}
+
+.details[hidden] {
+  display: none;
+}
+
+.docIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--borderRadiusMedium);
+  background: var(--tone-soft);
+  color: var(--colorNeutralForeground2);
+  font-size: 20px;
+}
+
+.titleBlock {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--fontWeightSemibold);
+}
+
+.subtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase200);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-width: 50%;
+  padding: 3px var(--spacingHorizontalS);
+  border-radius: var(--borderRadiusCircular);
+  background: var(--tone-soft);
+  color: var(--colorNeutralForeground1);
+  font-size: var(--fontSizeBase200);
+  font-weight: var(--fontWeightSemibold);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pillDot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tone);
+  animation: blink 1.2s ease-in-out infinite;
+}
+
+/* Track + stations --------------------------------------------------- */
+
+.track {
+  position: relative;
+  z-index: 1;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.station {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  text-align: center;
+}
+
+.connector {
+  position: absolute;
+  top: calc(var(--pipe-node-size) / 2 - 2px);
+  right: calc(50% + var(--pipe-node-size) / 2 + 4px);
+  width: calc(100% - var(--pipe-node-size) - 8px);
+  height: 4px;
+  border-radius: var(--borderRadiusCircular);
+  background: var(--colorNeutralBackground5);
+  overflow: hidden;
+}
+
+.connector[data-state="done"] {
+  background: var(--pipe-success);
+}
+
+.connector[data-state="warning"] {
+  background: var(--pipe-warning);
+}
+
+.connector[data-state="failed"] {
+  background: var(--pipe-danger);
+}
+
+.connector[data-state="flowing"] {
+  background: repeating-linear-gradient(
+      90deg,
+      var(--pipe-active) 0 6px,
+      transparent 6px 14px
+    ),
+    var(--pipe-active-soft);
+  background-size: 14px 100%, auto;
+  animation: packets 0.7s linear infinite;
+}
+
+.station[data-state="waiting"] .connector {
+  animation-duration: 2.2s;
+  opacity: 0.6;
+}
+
+.node {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--pipe-node-size);
+  height: var(--pipe-node-size);
+  border-radius: 50%;
+  border: 2px solid var(--colorNeutralStroke1);
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground4);
+  font-size: 20px;
+  transition: background-color 250ms ease, border-color 250ms ease,
+    color 250ms ease, transform 250ms ease;
+}
+
+.badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--colorNeutralBackground1);
+  color: var(--colorNeutralForegroundOnBrand);
+  font-size: 10px;
+  animation: pop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.stationLabel {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fontSizeBase200);
+  color: var(--colorNeutralForeground3);
+}
+
+.stationCaption {
+  font-size: var(--fontSizeBase100);
+  color: var(--colorNeutralForeground4);
+}
+
+.station[data-state="done"] .node {
+  border-color: var(--pipe-success);
+  background: var(--pipe-success-soft);
+  color: var(--colorPaletteGreenForeground1);
+}
+
+.station[data-state="done"] .badge {
+  background: var(--pipe-success);
+}
+
+.station[data-state="done"] .stationLabel {
+  color: var(--colorNeutralForeground2);
+}
+
+.station[data-state="active"] .node {
+  border-color: transparent;
+  background: var(--pipe-active-soft);
+  color: var(--colorBrandForeground1);
+  transform: scale(1.08);
+  animation: halo 1.6s ease-out infinite;
+}
+
+/* Spinning arc around the active node. */
+.station[data-state="active"] .node::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  border-top-color: var(--pipe-active);
+  border-right-color: var(--pipe-active);
+  animation: spin 0.9s linear infinite;
+}
+
+.station[data-state="active"] .stationLabel,
+.station[data-state="waiting"] .stationLabel,
+.station[data-state="preparing"] .stationLabel {
+  color: var(--colorBrandForeground1);
+  font-weight: var(--fontWeightSemibold);
+}
+
+.station[data-state="waiting"] .node,
+.station[data-state="preparing"] .node {
+  border-color: transparent;
+  color: var(--colorBrandForeground1);
+}
+
+/* Slowly orbiting dashed ring: queued, waiting for a worker. */
+.station[data-state="waiting"] .node::before,
+.station[data-state="preparing"] .node::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px dashed var(--pipe-active);
+  animation: spin 6s linear infinite;
+}
+
+/* Worker picked it up and is downloading the blob: the ring speeds up. */
+.station[data-state="preparing"] .node {
+  background: var(--pipe-active-soft);
+}
+
+.station[data-state="preparing"] .node::before {
+  animation-duration: 1.4s;
+}
+
+.station[data-state="warning"] .node {
+  border-color: var(--pipe-warning);
+  background: var(--pipe-warning-soft);
+  color: var(--colorPaletteDarkOrangeForeground1);
+  animation: wobble 2.4s ease-in-out infinite;
+}
+
+.station[data-state="warning"] .badge {
+  background: var(--pipe-warning);
+}
+
+.station[data-state="warning"] .stationLabel {
+  color: var(--colorPaletteDarkOrangeForeground1);
+  font-weight: var(--fontWeightSemibold);
+}
+
+.station[data-state="failed"] .node {
+  border-color: var(--pipe-danger);
+  background: var(--pipe-danger-soft);
+  color: var(--colorPaletteRedForeground1);
+  animation: shake 480ms ease-in-out both;
+}
+
+.station[data-state="failed"] .badge {
+  background: var(--pipe-danger);
+}
+
+.station[data-state="failed"] .stationLabel {
+  color: var(--colorPaletteRedForeground1);
+  font-weight: var(--fontWeightSemibold);
+}
+
+/* Celebration burst on the final station. */
+.card[data-celebrate="true"] .station:last-child .node::after {
+  content: "";
+  position: absolute;
+  inset: -14px;
+  border-radius: 50%;
+  background: radial-gradient(
+      circle,
+      var(--pipe-success) 0 2px,
+      transparent 3px
+    ),
+    conic-gradient(
+      from 0deg,
+      var(--pipe-success) 0 4%,
+      transparent 4% 12.5%,
+      var(--colorBrandBackground) 12.5% 16.5%,
+      transparent 16.5% 25%,
+      var(--pipe-success) 25% 29%,
+      transparent 29% 37.5%,
+      var(--colorBrandBackground) 37.5% 41.5%,
+      transparent 41.5% 50%,
+      var(--pipe-success) 50% 54%,
+      transparent 54% 62.5%,
+      var(--colorBrandBackground) 62.5% 66.5%,
+      transparent 66.5% 75%,
+      var(--pipe-success) 75% 79%,
+      transparent 79% 87.5%,
+      var(--colorBrandBackground) 87.5% 91.5%,
+      transparent 91.5% 100%
+    );
+  mask: radial-gradient(circle, transparent 55%, #000 56%);
+  animation: burst 900ms ease-out both;
+}
+
+/* Footer --------------------------------------------------------------- */
+
+.error {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  padding: var(--spacingVerticalXS) var(--spacingHorizontalS);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--pipe-danger-soft);
+  color: var(--colorPaletteRedForeground1);
+  font-size: var(--fontSizeBase200);
+  word-break: break-word;
+}
+
+.card[data-tone="warning"] .error {
+  background: var(--pipe-warning-soft);
+  color: var(--colorPaletteDarkOrangeForeground1);
+}
+
+.cardFooter {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacingHorizontalM);
+}
+
+.cardFooter:empty {
+  display: none;
+}
+
+.meta {
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase200);
+}
+
+/* Keyframes ------------------------------------------------------------ */
+
+@keyframes packets {
+  from {
+    background-position: 0 0, 0 0;
+  }
+  to {
+    background-position: 14px 0, 0 0;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes halo {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pipe-active) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 12px transparent;
+  }
+}
+
+@keyframes pop {
+  from {
+    transform: scale(0);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-4px);
+  }
+  40%,
+  80% {
+    transform: translateX(4px);
+  }
+}
+
+@keyframes wobble {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  10% {
+    transform: rotate(-8deg);
+  }
+  20% {
+    transform: rotate(8deg);
+  }
+  30% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes sweep {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}
+
+@keyframes glow {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pipe-success) 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 14px transparent;
+  }
+}
+
+@keyframes burst {
+  0% {
+    opacity: 1;
+    transform: scale(0.4) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.5) rotate(45deg);
+  }
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cardIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ping {
+  75%,
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes drift {
+  to {
+    left: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .panel {
+    --pipe-node-size: 32px;
+  }
+
+  .stationLabel {
+    font-size: var(--fontSizeBase100);
+  }
+
+  .pill {
+    max-width: 100%;
+  }
+
+  .cardHeader {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel *,
+  .panel *::before,
+  .panel *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

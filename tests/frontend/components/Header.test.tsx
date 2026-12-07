@@ -2,12 +2,13 @@
  * Tests for the Coral <Header> component. Same behavioural contract
  * as the prior <AppHeader> (preserved verbatim accessible names, the
  * `data-testid="app-header"` discriminator, the same callback wiring)
- * but the brand visuals are now reference-architecture-faithful: Microsoft 4-square
- * logo + "<title> | <subtitle>" pattern.
+ * but the brand visuals are now reference-architecture-faithful: brand
+ * logo image + "<title> | <subtitle>" pattern.
  */
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Header } from "@/components/Header/Header";
+import { PERSONA } from "@/persona/persona";
 import { FluentThemeBridge } from "@/theme/FluentThemeBridge";
 import { ThemeProvider } from "@/theme/themeContext";
 
@@ -38,15 +39,15 @@ function renderHeader(props?: Partial<React.ComponentProps<typeof Header>>) {
 }
 
 describe("Header", () => {
-  it("renders the title, the default subtitle, and a clickable multi-agent home logo", () => {
+  it("renders the title, the default subtitle, and a clickable home logo", () => {
     renderHeader({ title: "Chat with your data" });
     expect(
       screen.getByRole("heading", { level: 1, name: /chat with your data/i }),
     ).toBeInTheDocument();
     // Default subtitle from the reference-architecture pattern: "<title> | Solution Accelerator".
     expect(screen.getByText(/solution accelerator/i)).toBeInTheDocument();
-    // The brand logo is now a multi-agent badge wrapped in a button that
-    // returns to the home / chat view.
+    // The brand logo is wrapped in a button that returns to the home /
+    // chat view.
     expect(screen.getByTestId("header-home")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /go to home/i }),
@@ -59,15 +60,15 @@ describe("Header", () => {
     expect(onNavigateHome).toHaveBeenCalledTimes(1);
   });
 
-  it("renders the multi-agent brand mark itself, not an initials fallback", () => {
-    // Fluent's Avatar hides its `icon` slot whenever a `name` yields
-    // initials, so the brand mark must render with no `name` (otherwise
-    // the Avatar shows the "M" of "Multi-agent" instead of the logo).
-    // viewBox "0 0 33 32" is unique to <MultiAgentLogo>.
+  it("renders the persona's brand logo image instead of the multi-agent mark", () => {
     const { container } = renderHeader();
+    const logo = screen.getByTestId("header-logo");
+    expect(logo.tagName).toBe("IMG");
+    expect(logo).toHaveAttribute("src", PERSONA.branding.logo);
+    // viewBox "0 0 33 32" is unique to <MultiAgentLogo>.
     expect(
       container.querySelector('svg[viewBox="0 0 33 32"]'),
-    ).not.toBeNull();
+    ).toBeNull();
   });
 
   it("renders a custom subtitle when provided", () => {

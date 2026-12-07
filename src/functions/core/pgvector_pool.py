@@ -1,14 +1,15 @@
 """Functions-runtime cache for the pgvector ingestion asyncpg pool.
 
-Functions ingestion blueprints (``batch_push``, ``add_url``,
-``search_skill``) share a single ``asyncpg.Pool`` per worker process
+Functions ingestion blueprints (``batch_push``, ``blob_event``) share
+a single ``asyncpg.Pool`` per worker process
 via this helper. Mirrors the pool-creation half of
 :class:`backend.core.providers.databases.postgres.PostgresClient`
 -- the AAD-async-password-provider pattern, the single-flight init
 lock, the lifespan-style log-loud-and-reraise failure policy -- but
 deliberately omits the chat-history schema bootstrap: Functions only
 write to the pgvector ``documents`` table, never to ``conversations``
-/ ``messages`` / ``agents`` / ``runtime_config`` / ``admin_audit``.
+/ ``messages`` / ``agents`` / ``runtime_config`` / ``admin_audit`` /
+``user_audit``.
 
 Lifecycle: hand the resolved ``asyncpg.Pool`` to
 :class:`backend.core.providers.search.pgvector.PgVector` so the

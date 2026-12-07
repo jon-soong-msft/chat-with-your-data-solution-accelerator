@@ -1,0 +1,35 @@
+# Microsoft 365 Copilot custom engine agent image.
+# Thin Agents SDK host that forwards each Copilot turn to the CWYD backend.
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+
+RUN pip install --no-cache-dir uv
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+
+RUN uv sync --frozen --no-dev --no-install-project
+
+# The agent reuses the backend's wire models (`backend.core.types`,
+# `backend.models.*`), so both packages ship in the image.
+COPY src/backend /app/src/backend
+COPY src/m365_agent /app/src/m365_agent
+
+# The backend tree loads the selected persona package at import
+# (personas/README.md), so the packages ship alongside it.
+COPY personas /app/personas
+ARG CWYD_PERSONA=default
+
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONPATH="/app/src" \
+    CWYD_PERSONA=${CWYD_PERSONA} \
+    CWYD_PERSONAS_DIR="/app/personas"
+
+EXPOSE 8000
+
+CMD ["uvicorn", "m365_agent.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--app-dir", "/app/src"]

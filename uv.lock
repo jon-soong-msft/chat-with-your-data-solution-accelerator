@@ -971,6 +971,10 @@ dependencies = [
     { name = "langchain" },
     { name = "langchain-openai" },
     { name = "langgraph" },
+    { name = "microsoft-agents-activity" },
+    { name = "microsoft-agents-authentication-msal" },
+    { name = "microsoft-agents-hosting-core" },
+    { name = "microsoft-agents-hosting-fastapi" },
     { name = "openai" },
     { name = "opentelemetry-instrumentation-httpx" },
     { name = "pgvector" },
@@ -1023,6 +1027,10 @@ requires-dist = [
     { name = "langchain", specifier = ">=1.2,<2.0" },
     { name = "langchain-openai", specifier = ">=1.1,<2.0" },
     { name = "langgraph", specifier = ">=1.0,<2.0" },
+    { name = "microsoft-agents-activity", specifier = ">=1.8,<2.0" },
+    { name = "microsoft-agents-authentication-msal", specifier = ">=1.8,<2.0" },
+    { name = "microsoft-agents-hosting-core", specifier = ">=1.8,<2.0" },
+    { name = "microsoft-agents-hosting-fastapi", specifier = ">=1.8,<2.0" },
     { name = "openai", specifier = "==2.32.0" },
     { name = "opentelemetry-instrumentation-httpx", specifier = ">=0.52b0" },
     { name = "pgvector", specifier = ">=0.4,<1.0" },
@@ -1779,6 +1787,67 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e7/ff/0ffefdcac38932a54d2b5eed4e0ba8a408f215002cd178ad1df0f2806ff8/mccabe-0.7.0.tar.gz", hash = "sha256:348e0240c33b60bbdf4e523192ef919f28cb2c3d7d5c7794f74009290f236325", size = 9658, upload-time = "2022-01-24T01:14:51.113Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/27/1a/1f68f9ba0c207934b35b86a8ca3aad8395a3d6dd7921c0686e23853ff5a9/mccabe-0.7.0-py2.py3-none-any.whl", hash = "sha256:6c2d30ab6be0e4a46919781807b4f0d834ebdd6c6e3dca0bda5a15f863427b6e", size = 7350, upload-time = "2022-01-24T01:14:49.62Z" },
+]
+
+[[package]]
+name = "microsoft-agents-activity"
+version = "1.8.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/6f/75/be04a148d6b8332ffd25699daa6923df56e9a5f339517afb421d1964d8eb/microsoft_agents_activity-1.8.0.tar.gz", hash = "sha256:fe19016eb59b1173ab84e6455fe88afd93db95459bf00f49b73cd0a941a7e0a6", size = 73781, upload-time = "2026-10-01T21:14:04.45Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c7/30/5788096a4fc26533d476d2ae80467fbff7dfa70fa39be1181f723f2f9ceb/microsoft_agents_activity-1.8.0-py3-none-any.whl", hash = "sha256:a384d0124c3ce8ae5a8eeaacab80893494d6c79efe3d6718dd8e5787c253ba01", size = 148284, upload-time = "2026-10-01T21:14:19.734Z" },
+]
+
+[[package]]
+name = "microsoft-agents-authentication-msal"
+version = "1.8.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "azure-core" },
+    { name = "microsoft-agents-hosting-core" },
+    { name = "msal" },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/07/3e/190dd013afd68e1299fc99b6798cd63a8ba165f22d79f48e8cbb9b666888/microsoft_agents_authentication_msal-1.8.0.tar.gz", hash = "sha256:0eb425cde14fd194a80cd3203cdea4792ccc5d920d60075ce877abcc6fe234e7", size = 14945, upload-time = "2026-10-01T21:14:06.651Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bd/ca/95edecb3831ffb53519b43ce04926df08e9e57cc8f908ca030707053fc7c/microsoft_agents_authentication_msal-1.8.0-py3-none-any.whl", hash = "sha256:c05434f11ee55a1b2be5ec9d2210c924aec6efc2182ff5c4562b04f8c8c1eafb", size = 14263, upload-time = "2026-10-01T21:14:21.731Z" },
+]
+
+[[package]]
+name = "microsoft-agents-hosting-core"
+version = "1.8.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "azure-core" },
+    { name = "isodate" },
+    { name = "microsoft-agents-activity" },
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-sdk" },
+    { name = "pyjwt" },
+    { name = "python-dotenv" },
+    { name = "yarl" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1d/53/517a10da27aed47caba0c041930a629410d4652e72b54163374de4cdb595/microsoft_agents_hosting_core-1.8.0.tar.gz", hash = "sha256:98c615c174764865ca987a476c60035ce09813d84e8c176293627ddcb8d57e1e", size = 159806, upload-time = "2026-10-01T21:14:10.501Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/da/48/634867e4a4a00961136cac85af048431e3e7c037256afc89e3f6ee9f61df/microsoft_agents_hosting_core-1.8.0-py3-none-any.whl", hash = "sha256:3350d81f2f3c40108f4044df0272830532f431b79aa1b4092612d1b1e32f3fd7", size = 234607, upload-time = "2026-10-01T21:14:24.67Z" },
+]
+
+[[package]]
+name = "microsoft-agents-hosting-fastapi"
+version = "1.8.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "microsoft-agents-hosting-core" },
+    { name = "starlette" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/67/82/6179a8f00e9db1fffffa8042693cf8d6bd5ca2a97fc8cc46e9f42b13afb1/microsoft_agents_hosting_fastapi-1.8.0.tar.gz", hash = "sha256:25b4b331defb49a59c4f6c0ad92f22b015f51a913cc3e121491db8130f040147", size = 8521, upload-time = "2026-10-01T21:14:13.334Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/84/71/e5c02675fbcbe333489b6b9a99f323e2389f6ff08038bfd7869094422ebc/microsoft_agents_hosting_fastapi-1.8.0-py3-none-any.whl", hash = "sha256:d7e983fd682d212ab93025342ccf02a02f22cb69e7aca177a56bbb031e3b322e", size = 9616, upload-time = "2026-10-01T21:14:26.803Z" },
 ]
 
 [[package]]

@@ -20,7 +20,8 @@
     "types": ["vite/client"],
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "@persona/*": ["../../personas/default/*"]
     }
   },
   "include": ["src"]

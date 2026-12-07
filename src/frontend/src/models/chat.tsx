@@ -49,6 +49,33 @@ export interface Citation {
   metadata: Record<string, unknown>;
 }
 
+/**
+ * One tool invocation surfaced from a `tool` SSE frame (the raw
+ * `OrchestratorChannel.TOOL` events emitted by `agent_framework.py` for
+ * every AI Search / Foundry-IQ knowledge-base retrieval, web search, or
+ * other agent tool call). `id` prefers the backend-supplied call id
+ * (`metadata.id`) and falls back to a client-generated uuid so each
+ * entry has a stable React key even when the wire omits one.
+ * `arguments` is the tool's raw (often JSON-stringified) argument
+ * payload verbatim, rendered by `<TraceTimeline>`.
+ *
+ * `elapsedMs` / `stepMs` are measured client-side in `MessageInput`
+ * (`Date.now()` deltas, anchored to `ChatMessage.requestStartedAt`, as
+ * each `tool` frame arrives) -- the backend has no SDK-level start/end
+ * timestamp for an individual tool call to emit, so these are an
+ * approximation that includes network and render jitter, not an
+ * isolated server-side call duration. `elapsedMs` is the time since
+ * the turn's first byte; `stepMs` is the time since the previous tool
+ * call (or turn start for the first one).
+ */
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+  elapsedMs: number;
+  stepMs: number;
+}
+
 export const MessageRole = {
   User: "user",
   Assistant: "assistant",
@@ -76,6 +103,19 @@ export interface ChatMessage {
   /** Inline error notice from a `channel: "error"` SSE frame. */
   error?: string;
   /**
+   * Machine-readable reason for `error`, taken from the error frame's
+   * `metadata.code` (e.g. `content_safety` or `rai_blocked` when a
+   * safety guard blocked the question). Absent when the frame carries
+   * no code or the error came from the transport.
+   */
+  errorCode?: string;
+  /**
+   * True once the post-answer groundedness check rejected the drafted
+   * answer and the backend replaced it with its filter message (a
+   * `reasoning` frame whose `metadata.code` is `post_prompt_filtered`).
+   */
+  groundingRejected?: boolean;
+  /**
    * Citations collected from `channel: "citation"` SSE frames during
    * the answer stream. Each entry is the wire mirror of
    * `backend.core.types.Citation`. The reducer dedupes by `id` so a
@@ -84,10 +124,42 @@ export interface ChatMessage {
    * panel entirely.
    */
   citations?: Citation[];
+  /**
+   * Tool calls collected from `channel: "tool"` SSE frames during the
+   * answer stream (AI Search / knowledge-base retrieval, web search,
+   * and any other agent-invoked tool). Rendered by `<ToolTracePanel>`
+   * behind a "Show traces" toggle; absent / empty arrays hide the
+   * panel entirely.
+   */
+  toolCalls?: ToolCall[];
+  /**
+   * Epoch ms (`Date.now()`) captured in `MessageInput.sendMessage` the
+   * moment the user hit send -- the anchor every other timing field on
+   * this message (and every `ToolCall.elapsedMs` / `stepMs`) is an
+   * offset from. Absent for messages loaded from `GET
+   * /api/history/conversations/{id}`, which carries no timing data.
+   */
+  requestStartedAt?: number;
+  /** Epoch ms of the first `answer` SSE frame -- marks the end of the
+   * "thinking" phase and the start of answer generation in the swim
+   * lane timeline. */
+  firstAnswerAt?: number;
+  /** Epoch ms when the stream completed (successfully or via
+   * user-initiated abort) -- the end-to-end latency is
+   * `finishedAt - requestStartedAt`. `undefined` while still
+   * streaming. */
+  finishedAt?: number;
 }
 
 export interface ChatState {
   messages: ChatMessage[];
+  /**
+   * A prompt queued for sending by a component outside the composer
+   * (e.g. a suggestion card in the empty state). `<MessageInput>`
+   * consumes it and sends it through the same path as a typed submit.
+   * `null` when nothing is queued.
+   */
+  pendingPrompt: string | null;
   /**
    * Id of the conversation this transcript belongs to, or `null` for a
    * fresh chat whose first turn has not been persisted yet. Set from the

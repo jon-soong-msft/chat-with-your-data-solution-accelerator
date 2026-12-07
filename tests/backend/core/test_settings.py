@@ -44,7 +44,7 @@ COSMOS_ENV: dict[str, str] = {
     "AZURE_AI_AGENT_API_VERSION": "2025-05-01",
     # openai
     "AZURE_OPENAI_API_VERSION": "2024-12-01-preview",
-    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.1",
+    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.6-sol",
     "AZURE_OPENAI_EMBEDDING_DEPLOYMENT": "text-embedding-3-small",
     # database -- cosmosdb mode
     "AZURE_DB_TYPE": "cosmosdb",
@@ -102,7 +102,7 @@ def test_loads_from_env_cosmosdb_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.location == "eastus2"
     assert settings.identity.uami_client_id.endswith("000002")
     assert settings.foundry.project_endpoint.endswith("/projects/proj")
-    assert settings.openai.gpt_deployment == "gpt-5.1"
+    assert settings.openai.gpt_deployment == "gpt-5.6-sol"
     assert settings.database.db_type == "cosmosdb"
     assert settings.database.index_store == "AzureSearch"
     assert settings.database.cosmos_endpoint.startswith("https://cosmos-")
@@ -778,6 +778,53 @@ def test_cors_origins_empty_string_yields_empty_list(
     monkeypatch.setenv("BACKEND_CORS_ORIGINS", "")
     settings = AppSettings()
     assert settings.network.cors_origins == []
+
+
+# ---------------------------------------------------------------------------
+# WebSearchSettings.allowed_domains
+# ---------------------------------------------------------------------------
+
+
+def test_web_search_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set(monkeypatch, COSMOS_ENV)
+    monkeypatch.delenv("CWYD_WEB_SEARCH_ALLOWED_DOMAINS", raising=False)
+    settings = AppSettings()
+    assert settings.web_search.allowed_domains == []
+    assert settings.web_search.enabled is False
+
+
+def test_web_search_parses_and_normalizes_comma_separated_domains(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set(monkeypatch, COSMOS_ENV)
+    monkeypatch.setenv(
+        "CWYD_WEB_SEARCH_ALLOWED_DOMAINS",
+        " Learn.Microsoft.com, https://www.example.org/en ,docs.example.com,learn.microsoft.com,",
+    )
+    settings = AppSettings()
+    assert settings.web_search.allowed_domains == [
+        "learn.microsoft.com",
+        "www.example.org",
+        "docs.example.com",
+    ]
+    assert settings.web_search.enabled is True
+
+
+def test_web_search_parses_json_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set(monkeypatch, COSMOS_ENV)
+    monkeypatch.setenv(
+        "CWYD_WEB_SEARCH_ALLOWED_DOMAINS", '["learn.microsoft.com","example.org"]'
+    )
+    settings = AppSettings()
+    assert settings.web_search.allowed_domains == ["learn.microsoft.com", "example.org"]
+
+
+def test_web_search_blank_value_disables(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set(monkeypatch, COSMOS_ENV)
+    monkeypatch.setenv("CWYD_WEB_SEARCH_ALLOWED_DOMAINS", "  ")
+    settings = AppSettings()
+    assert settings.web_search.allowed_domains == []
+    assert settings.web_search.enabled is False
 
 
 # ---------------------------------------------------------------------------

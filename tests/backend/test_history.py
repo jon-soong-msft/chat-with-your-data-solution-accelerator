@@ -1,5 +1,6 @@
 """Chat history router tests."""
 
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -9,7 +10,12 @@ from starlette.requests import Request
 
 from backend.app import create_app
 from backend.core.tools.content_safety import ContentSafetyVerdict
-from backend.core.types import ChatMessage, Conversation, MessageRecord
+from backend.core.types import (
+    ChatMessage,
+    Conversation,
+    MessageRecord,
+    UserAuditAction,
+)
 from backend.dependencies import (
     get_app_settings,
     get_content_safety_guard,
@@ -86,6 +92,7 @@ def app_with_fake_db():
     db.list_messages = AsyncMock(return_value=[_msg()])
     db.add_message = AsyncMock(return_value=_msg(content="added"))
     db.set_feedback = AsyncMock(return_value=None)
+    db.write_user_audit = AsyncMock(return_value=None)
 
     app.dependency_overrides[get_database_client] = lambda: db
     app.dependency_overrides[get_app_settings] = lambda: _FakeSettings()
@@ -312,6 +319,59 @@ async def test_delete_conversation_returns_204_idempotently(
         resp = await client.delete("/api/history/conversations/c-1")
     assert resp.status_code == 204
     db.delete_conversation.assert_awaited_once_with("c-1", _TEST_USER_ID)
+
+
+async def test_delete_conversation_records_user_audit(app_with_fake_db) -> None:
+    """Deleting an existing chat records who deleted it, the chat's
+    title, its creation time and message count -- read before the
+    delete, since the content is gone afterwards."""
+    db = app_with_fake_db.state._test_db
+    db.get_conversation = AsyncMock(return_value=_conv(title="Old chat"))
+    db.list_messages = AsyncMock(return_value=[_msg(), _msg(id="m-2")])
+    async with _client(app_with_fake_db) as client:
+        resp = await client.delete(
+            "/api/history/conversations/c-1",
+            headers={"x-ms-client-principal-name": "user@contoso.example"},
+        )
+    assert resp.status_code == 204
+    db.delete_conversation.assert_awaited_once_with("c-1", _TEST_USER_ID)
+    db.write_user_audit.assert_awaited_once()
+    entry = db.write_user_audit.await_args.args[0]
+    assert entry.user_id == _TEST_USER_ID
+    assert entry.user_name == "user@contoso.example"
+    assert entry.action is UserAuditAction.DELETE_CONVERSATION
+    assert entry.conversation_id == "c-1"
+    assert entry.content == "Old chat"
+    assert entry.metadata == {
+        "created_at": "2026-04-28T00:00:00+00:00",
+        "message_count": 2,
+    }
+
+
+async def test_delete_missing_conversation_is_not_audited(app_with_fake_db) -> None:
+    db = app_with_fake_db.state._test_db
+    db.get_conversation = AsyncMock(return_value=None)
+    async with _client(app_with_fake_db) as client:
+        resp = await client.delete("/api/history/conversations/gone")
+    assert resp.status_code == 204
+    db.delete_conversation.assert_awaited_once_with("gone", _TEST_USER_ID)
+    db.list_messages.assert_not_awaited()
+    db.write_user_audit.assert_not_awaited()
+
+
+async def test_delete_conversation_audit_failure_still_returns_204(
+    app_with_fake_db, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = app_with_fake_db.state._test_db
+    db.write_user_audit = AsyncMock(side_effect=RuntimeError("audit store down"))
+    with caplog.at_level(logging.ERROR, logger="backend.services.conversation"):
+        async with _client(app_with_fake_db) as client:
+            resp = await client.delete("/api/history/conversations/c-1")
+    assert resp.status_code == 204
+    db.delete_conversation.assert_awaited_once_with("c-1", _TEST_USER_ID)
+    assert any(
+        getattr(rec, "operation", None) == "write_user_audit" for rec in caplog.records
+    )
 
 
 # ---------------------------------------------------------------------------

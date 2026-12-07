@@ -8,14 +8,12 @@ supported all three). Eager-imported from
 `functions/core/parsers/registry.py` so the registration fires at
 process start.
 
-Chunking strategy, paragraph-based, blank-line separated. There is
-no separate chunker primitive: parsers are
-expected to chunk in whatever way is appropriate for the format.
-For plain text, paragraphs are the natural semantic unit -- they
-match the v1 default, surface cleanly in downstream embedders, and
-keep chunk boundaries deterministic so re-ingesting the same file
-produces stable, Search-safe document keys via
-`BaseParser.make_chunk_id(source, index)`.
+Extraction decodes the bytes; chunking is paragraph-based, blank-line
+separated, via the shared `ParagraphTextExtraction`. For plain text,
+paragraphs are the natural semantic unit -- they match the v1 default,
+surface cleanly in downstream embedders, and keep chunk boundaries
+deterministic so re-ingesting the same file produces stable,
+Search-safe document keys via `make_chunk_id(source, index)`.
 
 Whitespace-only or empty inputs return `[]` so the downstream
 embedder + indexer never see zero-content chunks.
@@ -26,13 +24,12 @@ poison-queue path engages (preferred over silent fall-back to
 `errors="replace"` which would mask real producer-side corruption).
 """
 
-import re
-
-from backend.core.types import Chunk
-from backend.core.providers.parsers.base import BaseParser, ParserKey
+from backend.core.providers.parsers.base import (
+    BaseParser,
+    ParagraphTextExtraction,
+    ParserKey,
+)
 from .registry import registry
-
-_PARAGRAPH_SEPARATOR = re.compile(r"(?:\r?\n[ \t]*){2,}")
 
 
 @registry.register(ParserKey.TXT)
@@ -41,15 +38,5 @@ _PARAGRAPH_SEPARATOR = re.compile(r"(?:\r?\n[ \t]*){2,}")
 class TextParser(BaseParser):
     """Parse a UTF-8 text file (txt / md / json) into one `Chunk` per paragraph."""
 
-    async def parse(self, content: bytes, *, source: str) -> list[Chunk]:
-        text = content.decode("utf-8")
-        paragraphs = [p.strip() for p in _PARAGRAPH_SEPARATOR.split(text)]
-        return [
-            Chunk(
-                id=self.make_chunk_id(source, index),
-                content=para,
-                source=source,
-                index=index,
-            )
-            for index, para in enumerate(p for p in paragraphs if p)
-        ]
+    async def extract(self, content: bytes, *, source: str) -> ParagraphTextExtraction:
+        return ParagraphTextExtraction(content.decode("utf-8"), source=source)

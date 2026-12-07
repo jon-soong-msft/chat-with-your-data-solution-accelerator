@@ -1,71 +1,30 @@
-"""Modular RAG indexing pipeline host. Registers the ingestion
-blueprint set: :mod:`functions.batch_start`, :mod:`functions.batch_push`,
-:mod:`functions.add_url`, :mod:`functions.blob_event`, and
-:mod:`functions.search_skill`.
+"""Modular RAG indexing pipeline host. Registers the queue-triggered
+ingestion blueprints: :mod:`functions.batch_push` (``doc-processing``
+queue -> parse, chunk, embed, index) and :mod:`functions.blob_event`
+(``blob-events`` queue -> ingest or de-index the blob behind a Storage
+event).
 
-Also exposes a single anonymous ``health`` endpoint so the container
-starts cleanly and ``azd up`` succeeds for the Functions app.
+The app serves no HTTP routes. The backend admin routes run the shared
+ingestion code (URL fetch, batch fan-out) in-process, so the Functions
+host only needs its queue triggers, and its Container Apps ingress is
+internal to the environment. ``tests/functions/test_function_app.py``
+fails if an HTTP trigger is registered; any route added later must
+require Microsoft Entra ID authentication. ``http_auth_level`` is
+``FUNCTION`` (the SDK default) so such a route fails closed rather than
+anonymous.
 """
 
 import azure.functions as func
-from pydantic import BaseModel, ConfigDict
 
-from functions.add_url.blueprint import bp as add_url_bp
 from functions.batch_push.blueprint import bp as batch_push_bp
-from functions.batch_start.blueprint import bp as batch_start_bp
 from functions.blob_event.blueprint import bp as blob_event_bp
 from functions.core.telemetry import configure_telemetry
-from functions.search_skill.blueprint import bp as search_skill_bp
 
 # Wire Azure Monitor export before registering functions (no-op when the
 # App Insights connection string is absent). Logic lives in
 # functions.core.telemetry so this module stays a thin registration surface.
 configure_telemetry()
 
-app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
-app.register_functions(batch_start_bp)
+app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 app.register_functions(batch_push_bp)
-app.register_functions(add_url_bp)
 app.register_functions(blob_event_bp)
-app.register_functions(search_skill_bp)
-
-
-class HealthPayload(BaseModel):
-    """Liveness response body for the ``health`` route.
-
-    Single-field today (``status``) but defined as a model per Hard
-    Rule #15 -- closed-set wire shapes must be typed models even at
-    arity 1, because that door always becomes "two fields don't
-    either." Frozen + ``extra="forbid"`` so a stray field passed at
-    construction time fails fast.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    status: str = "ok"
-
-
-def _health_payload() -> HealthPayload:
-    """Return the JSON body served by the ``health`` route.
-
-    Extracted so unit tests can assert payload shape without invoking the
-    Azure Functions host or building a fake ``HttpRequest``.
-    """
-    return HealthPayload()
-
-
-@app.function_name(name="health")
-@app.route(route="health", methods=["GET"])
-def health(req: func.HttpRequest) -> func.HttpResponse:
-    """GET /api/health -- liveness probe for the Functions container.
-
-    Method: ``GET`` only.
-    Responses:
-      * 200 -- ``{"status": "ok"}`` (JSON body serialized from
-        :class:`HealthPayload`); returned whenever the host is up.
-    """
-    return func.HttpResponse(
-        body=_health_payload().model_dump_json(),
-        status_code=200,
-        mimetype="application/json",
-    )

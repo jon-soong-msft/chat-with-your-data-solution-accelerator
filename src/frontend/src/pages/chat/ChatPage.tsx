@@ -6,20 +6,42 @@
  * above the composer. Page height is governed by the parent
  * `<CoralShellRow>` (flex:1 / min-height:0); this shell just fills
  * 100% and lets its grid cells handle their own overflow.
+ *
+ * With `officeView` the main cell shows the Office view instead: the
+ * isometric office plus a chat drawer holding the same conversation.
+ * It is loaded on first use so the classic view never downloads it.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Spinner } from "@fluentui/react-components";
 import { fetchConversation } from "@/api/conversationHistory";
 import { ChatProvider, useChat } from "./ChatContext";
 import { PanelLeft } from "@/components/CoralShell/PanelLeft";
 import { ErrorBoundary } from "@/components/ErrorBoundary/ErrorBoundary";
+import { PERSONA } from "@/persona/persona";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { MessageList } from "./components/MessageList";
 import { MessageInput } from "./components/MessageInput";
 import { CitationDetailPanel } from "./components/CitationDetailPanel/CitationDetailPanel";
 import styles from "./ChatPage.module.css";
 
+const OfficeView = lazy(() =>
+  import("@/pages/office/OfficeView").then((module) => ({ default: module.OfficeView })),
+);
+
 export interface ChatPageProps {
   historyOpen?: boolean;
+  /** Show the Office view instead of the classic transcript. */
+  officeView?: boolean;
+  /** Open the Office chat drawer on mount (kept across New chat). */
+  officeDrawerOpen?: boolean;
+  onOfficeDrawerOpenChange?: (open: boolean) => void;
+}
+
+interface ChatShellProps {
+  historyOpen: boolean;
+  officeView: boolean;
+  officeDrawerOpen: boolean;
+  onOfficeDrawerOpenChange: ((open: boolean) => void) | undefined;
 }
 
 /**
@@ -29,7 +51,12 @@ export interface ChatPageProps {
  * so opening the column narrows the conversation (push layout) instead
  * of overlaying it.
  */
-function ChatShell({ historyOpen }: { historyOpen: boolean }) {
+function ChatShell({
+  historyOpen,
+  officeView,
+  officeDrawerOpen,
+  onOfficeDrawerOpenChange,
+}: ChatShellProps) {
   const { state, dispatch } = useChat();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [historyReloadKey, setHistoryReloadKey] = useState(0);
@@ -81,6 +108,7 @@ function ChatShell({ historyOpen }: { historyOpen: boolean }) {
       className={styles.shell}
       data-history-open={historyOpen ? "true" : "false"}
       data-citation-open={citationOpen ? "true" : "false"}
+      data-view={officeView ? "office" : "classic"}
     >
       <h2 className={styles.srOnly}>Chat</h2>
       <PanelLeft
@@ -94,16 +122,35 @@ function ChatShell({ historyOpen }: { historyOpen: boolean }) {
         />
       </PanelLeft>
       <div className={styles.main}>
-        <div className={styles.scroll}>
-          <div className={styles.column}>
-            <MessageList />
-          </div>
-        </div>
-        <div className={styles.composer}>
-          <div className={styles.composerColumn}>
-            <MessageInput />
-          </div>
-        </div>
+        {officeView ? (
+          <Suspense
+            fallback={
+              <div className={styles.officeLoading}>
+                <Spinner label={`Opening ${PERSONA.assistant.name}'s office…`} />
+              </div>
+            }
+          >
+            <OfficeView
+              defaultDrawerOpen={officeDrawerOpen}
+              {...(onOfficeDrawerOpenChange !== undefined
+                ? { onDrawerOpenChange: onOfficeDrawerOpenChange }
+                : {})}
+            />
+          </Suspense>
+        ) : (
+          <>
+            <div className={styles.scroll}>
+              <div className={styles.column}>
+                <MessageList />
+              </div>
+            </div>
+            <div className={styles.composer}>
+              <div className={styles.composerColumn}>
+                <MessageInput />
+              </div>
+            </div>
+          </>
+        )}
       </div>
       <div className={styles.citationColumn}>
         <CitationDetailPanel />
@@ -112,11 +159,21 @@ function ChatShell({ historyOpen }: { historyOpen: boolean }) {
   );
 }
 
-export function ChatPage({ historyOpen = false }: ChatPageProps = {}) {
+export function ChatPage({
+  historyOpen = false,
+  officeView = false,
+  officeDrawerOpen = false,
+  onOfficeDrawerOpenChange,
+}: ChatPageProps = {}) {
   return (
     <ChatProvider>
       <ErrorBoundary>
-        <ChatShell historyOpen={historyOpen} />
+        <ChatShell
+          historyOpen={historyOpen}
+          officeView={officeView}
+          officeDrawerOpen={officeDrawerOpen}
+          onOfficeDrawerOpenChange={onOfficeDrawerOpenChange}
+        />
       </ErrorBoundary>
     </ChatProvider>
   );

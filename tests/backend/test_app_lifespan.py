@@ -1,11 +1,12 @@
 """Lifespan wires search provider."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from azure.core.exceptions import AzureError
 
-from backend.app import _init_content_safety_client, create_app
+from backend.app import _configure_logging, _init_content_safety_client, create_app
 from backend.core.settings import AppSettings, get_settings
 from backend.core.types import RuntimeConfig
 
@@ -19,7 +20,7 @@ COSMOS_ENV: dict[str, str] = {
     "AZURE_COSMOS_ENDPOINT": "https://cosmos-cwyd001.documents.azure.com:443/",
     "AZURE_AI_PROJECT_ENDPOINT": "https://foundry-cwyd001.services.ai.azure.com/api/projects/p1",
     "AZURE_AI_SEARCH_ENDPOINT": "https://srch-cwyd001.search.windows.net",
-    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.1",
+    "AZURE_OPENAI_GPT_DEPLOYMENT": "gpt-5.6-sol",
     "AZURE_OPENAI_EMBEDDING_DEPLOYMENT": "text-embedding-3-small",
 }
 
@@ -473,6 +474,48 @@ async def test_lifespan_skips_app_insights_when_typed_setting_empty(
         pass
 
     assert called["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Backend log level -- `_configure_logging` raises the `backend` logger tree
+# to `AZURE_LOG_LEVEL` (default INFO) so INFO records reach the console and
+# the Azure Monitor exporter; third-party loggers keep the root default.
+# ---------------------------------------------------------------------------
+
+
+def test_configure_logging_sets_backend_tree_level_only() -> None:
+    root_level = logging.getLogger().level
+    _configure_logging("debug")
+    assert logging.getLogger("backend").level == logging.DEBUG
+    assert logging.getLogger("backend.routers.admin").getEffectiveLevel() == (
+        logging.DEBUG
+    )
+    assert logging.getLogger().level == root_level
+
+
+def test_configure_logging_falls_back_to_info_for_unknown_level(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="backend.app"):
+        _configure_logging("verbose")
+    assert logging.getLogger("backend").level == logging.INFO
+    assert any("verbose" in rec.getMessage() for rec in caplog.records)
+
+
+async def test_lifespan_applies_configured_log_level(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _apply_env(monkeypatch, {**COSMOS_ENV, "AZURE_LOG_LEVEL": "WARNING"})
+    _patched_lifespan(monkeypatch)
+    _fake_sr = MagicMock(name="search_registry")
+    _fake_sr.get.return_value = lambda **_kw: MagicMock(
+        aclose=AsyncMock(), ensure_schema=AsyncMock()
+    )
+    monkeypatch.setattr("backend.app.search_registry.registry", _fake_sr)
+
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        assert logging.getLogger("backend").level == logging.WARNING
 
 
 def test_create_app_cors_uses_typed_settings(

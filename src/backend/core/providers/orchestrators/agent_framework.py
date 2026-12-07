@@ -16,8 +16,10 @@ Run loop:
     2. Build the server-side Knowledge Base MCP tool when a KB is
        configured; it is authenticated by the project search
        connection (`project_connection_id`), not a per-request bearer.
+       When `CWYD_WEB_SEARCH_ALLOWED_DOMAINS` names any sites, also build
+       the hosted web search tool restricted to those domains.
     3. Resolve the runtime `Agent` via `agents.build_agent(CWYD_AGENT,
-       db, extra_tools=[kb_tool])`.
+       db, extra_tools=[kb_tool, web_search_tool])`.
     4. Stream `agent.run(messages, stream=True)` inside `async with
        agent:` and translate each `AgentResponseUpdate.contents` block
        to an `OrchestratorEvent` on the locked channel set:
@@ -59,7 +61,7 @@ from agent_framework import (
     Message,
     ToolTypes,
 )
-from azure.ai.projects.models import MCPTool
+from azure.ai.projects.models import MCPTool, WebSearchTool, WebSearchToolFilters
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import AzureError
 
@@ -95,6 +97,10 @@ logger = logging.getLogger(__name__)
 # MCP endpoint. Pinned via `allowed_tools` so the agent may call only KB
 # retrieval, never arbitrary server-side tools.
 KB_RETRIEVE_TOOL_NAME = "knowledge_base_retrieve"
+
+# Upper bound on hosted tool calls (Knowledge Base retrievals + web searches)
+# in one answer when web search is enabled.
+MAX_HOSTED_TOOL_CALLS = 6
 
 
 @registry.register("agent_framework")
@@ -162,6 +168,9 @@ class AgentFrameworkOrchestrator(OrchestratorBase):
         self._kb_name = search_settings.knowledge_base_name
         self._kb_api_version = search_settings.knowledge_base_api_version
         self._connection_name = search_settings.connection_name
+        # Domain allow-list for the hosted web search tool; empty disables
+        # web search so only the Knowledge Base grounds the answer.
+        self._web_search_domains = list(settings.web_search.allowed_domains)
         # Sampling knobs carry the effective admin-configured values the
         # router forwards (`openai_temperature` / `openai_max_tokens`),
         # falling back to the `settings.openai` env defaults when a caller
@@ -198,9 +207,13 @@ class AgentFrameworkOrchestrator(OrchestratorBase):
         # is the wire shape the runtime agent forwards to the Responses API.
         authorization = await self._kb_authorization()
         kb_tool = self._build_kb_tool(authorization)
-        extra_tools: list[ToolTypes] | None = (
-            [kb_tool.as_dict()] if kb_tool is not None else None
-        )
+        runtime_tools: list[ToolTypes] = []
+        if kb_tool is not None:
+            runtime_tools.append(kb_tool.as_dict())
+        web_search_tool = self._build_web_search_tool()
+        if web_search_tool is not None:
+            runtime_tools.append(web_search_tool.as_dict())
+        extra_tools: list[ToolTypes] | None = runtime_tools or None
 
         # When no server-side KB tool is available (a pgvector deployment,
         # where `_build_kb_tool()` returns None) but a search provider is
@@ -295,6 +308,18 @@ class AgentFrameworkOrchestrator(OrchestratorBase):
                         temperature=self._temperature,
                         max_tokens=self._max_tokens,
                     )
+                if web_search_tool is not None:
+                    # Bound the server-side tool loop: when the allowed sites
+                    # lack an answer the model otherwise keeps re-searching
+                    # until the accumulated context trips the deployment's
+                    # token rate limit. Past the cap the Responses API ignores
+                    # further tool calls, so the model answers from (or
+                    # declines on) what it has. `max_tool_calls` lives on the
+                    # OpenAI-specific options subclass, set past the base
+                    # `ChatOptions` TypedDict like `reasoning` above.
+                    options["max_tool_calls"] = (
+                        MAX_HOSTED_TOOL_CALLS  # pyright: ignore[reportGeneralTypeIssues]
+                    )
                 stream = agent.run(
                     oss_messages,
                     stream=True,
@@ -326,8 +351,13 @@ class AgentFrameworkOrchestrator(OrchestratorBase):
             # pgvector app-side grounding path: emit all citations so
             # positional [docN] indexing stays in sync with the array
             # the frontend receives (the frontend resolves [docN] by
-            # array position, not by id).
-            citations = list(retrieved_citations)
+            # array position, not by id). Web search citations (native
+            # annotations) are numbered after the retrieved block.
+            web_citations = citations_from_annotations(citation_annotations)
+            answer, web_citations = normalize_kb_citations(
+                answer, web_citations, start=len(retrieved_citations) + 1
+            )
+            citations = [*retrieved_citations, *web_citations]
         else:
             # Foundry IQ KB path: citations ride native annotations.
             citations = citations_from_annotations(citation_annotations)
@@ -454,6 +484,29 @@ class AgentFrameworkOrchestrator(OrchestratorBase):
             )
         return None
 
+    def _build_web_search_tool(self) -> WebSearchTool | None:
+        """Build the domain-restricted Foundry web search tool.
+
+        Returns `None` when no allowed domains are configured, so web
+        search stays off unless an operator names the sites to trust. The
+        tool uses the Microsoft-managed Bing backend; `allowed_domains`
+        (`WebSearchToolFilters`) confines every result to the allow-list.
+        Web results surface as `url_citation` annotations that the shared
+        citation seam renumbers to `[docN]` alongside Knowledge Base hits.
+        """
+        if not self._web_search_domains:
+            return None
+        # "low" keeps each search round's injected page content small: the
+        # allow-list already narrows results to a few trusted sites, and the
+        # default ("medium") bursts enough tokens into one server-side model
+        # round to trip the deployment's short-window TPM limit.
+        return WebSearchTool(
+            filters=WebSearchToolFilters(
+                allowed_domains=list(self._web_search_domains)
+            ),
+            search_context_size="low",
+        )
+
     @staticmethod
     def _to_oss_messages(messages: Sequence[ChatMessage]) -> list[Message]:
         """Convert CWYD ChatMessages to OSS `Message`s, dropping
@@ -512,12 +565,14 @@ class AgentFrameworkOrchestrator(OrchestratorBase):
                             content=strip_kb_markers(text),
                         )
                     )
-            elif ctype in ("function_call", "mcp_server_tool_call"):
+            elif ctype in ("function_call", "mcp_server_tool_call", "search_tool_call"):
                 # Client-side function tools surface as `function_call`
                 # (name on `.name`); the server-side Foundry-IQ KB
                 # retrieval runs in the Responses API and surfaces as
-                # `mcp_server_tool_call` (name on `.tool_name`). Both map
-                # to a raw `tool` event; the during-the-wait KB-search
+                # `mcp_server_tool_call` (name on `.tool_name`), and the
+                # hosted web search surfaces as `search_tool_call`
+                # (`tool_name="web_search"`). All map to a raw `tool` event;
+                # the during-the-wait KB-search
                 # narration is emitted upstream by the shared `run_chat`
                 # pipeline, so no per-call narration is produced here.
                 name = (

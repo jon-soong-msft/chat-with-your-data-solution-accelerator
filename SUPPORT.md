@@ -1,13 +1,27 @@
 # Getting support
 
-This document explains how to get support if you're facing any issues with the Chat with your Data Solution Accelerator. Please read through the following guidelines.
+This is a community project. It is **not** an official Microsoft product and is not supported by
+Microsoft or by Microsoft support channels.
 
+## Ask a question or report a bug
 
-## Raise an issue
-If you've found a bug in Chat with your data, please [raise an issue](CONTRIBUTING.md#submit-issue) with us to get support.
+Search the [issues](https://github.com/jon-soong-msft/chat-with-your-data-solution-accelerator/issues)
+first, then open a new one with the steps to reproduce, the deployment settings you changed, and any
+error messages (remove subscription IDs, tenant IDs, resource names and other environment-specific
+values before you paste them). See [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug-or-request-a-feature).
 
-## Troubleshoot a problem
-You could also troubleshoot the issue yourself by accessing the Azure Workbook that gets deployed when you deploy Chat With Your Data to your Azure subscription. The Workbook contains logs and metrics from various components of the application (e.g. latency, request failure count, tokens processed by OpenAI service etc).
+Report security vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 
-To access the workbook, go to your resource group on the Azure portal and click on the Azure Workbook resource.
-For more details on how to access your Azure Workbook, please refer to this [guide](https://learn.microsoft.com/en-us/azure/azure-monitor/visualize/workbooks-overview#accessing-azure-workbooks).
+## Troubleshoot a deployment
+
+- [Troubleshooting steps](docs/TroubleShootingSteps.md) cover common deployment and runtime errors.
+- With monitoring on (`ENABLE_MONITORING`, the default), the backend and the ingestion worker send
+  requests, traces and exceptions to Application Insights, and container logs go to the
+  Log Analytics workspace in your resource group.
+- `azd env get-values` lists the settings and endpoints of your deployment.
+
+## Upstream project
+
+This accelerator builds on Microsoft's
+[Chat with your data solution accelerator](https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator).
+Report issues that also occur in the upstream project there.

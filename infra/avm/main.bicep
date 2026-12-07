@@ -23,7 +23,7 @@ param solutionUniqueText string = take(uniqueString(subscription().id, resourceG
 @description('Required. Azure region for non-AI resources (Container Apps, App Service, Functions, Storage, Cosmos/Postgres). Restricted to the 4 regions where ALL three redundancy guarantees hold simultaneously: PostgreSQL Flexible Server ZoneRedundant HA (3 AZs), Cosmos DB automatic failover with paired-region replicas, and Storage GZRS. Independent of azureAiServiceLocation, which selects the model-availability region. Source: https://learn.microsoft.com/azure/reliability/regions-list and https://learn.microsoft.com/azure/postgresql/flexible-server/overview#azure-regions')
 param location string
 
-@description('Required. Region for AI Services / Foundry deployments. Restricted to regions with GPT-5.1 GlobalStandard availability.')
+@description('Required. Region for AI Services / Foundry deployments. Restricted to regions with GPT-5.6 GlobalStandard availability.')
 param azureAiServiceLocation string
 
 // ============================================================================
@@ -36,16 +36,19 @@ param databaseType string = 'cosmosdb'
 @description('Optional. How an uploaded document is picked up for indexing. direct_enqueue: the backend admin upload enqueues the doc-processing message itself (works without an Event Grid subscription). event_grid: a storage Event Grid subscription fans BlobCreated/BlobDeleted to the blob-events queue and the blob_event Function translates each (create -> ingest, delete -> de-index), so the backend writes the blob only (no double-ingest). Flip to event_grid only after the blob_event Function blueprint is deployed.')
 param ingestionTrigger string = 'direct_enqueue'
 
+@description('Optional. Comma-separated domains the agent_framework orchestrator may ground on through the hosted Foundry web search tool (Microsoft-managed Bing, results restricted to these domains). Empty disables web search.')
+param webSearchAllowedDomains string = ''
+
 // ============================================================================
 // Parameters — AI Configuration
 // ============================================================================
 
 @minLength(1)
 @description('Optional. Primary chat model deployment name.')
-param gptModelName string = 'gpt-5.4-mini'
+param gptModelName string = 'gpt-5.6-sol'
 
 @description('Optional. Primary chat model version.')
-param gptModelVersion string = '2026-03-17'
+param gptModelVersion string = '2026-07-09'
 
 @description('Optional. SKU for the primary chat model deployment.')
 param gptModelDeploymentType string = 'GlobalStandard'
@@ -53,20 +56,6 @@ param gptModelDeploymentType string = 'GlobalStandard'
 @minValue(1)
 @description('Optional. Token capacity (thousands of TPM) for the primary chat model.')
 param gptModelCapacity int = 50
-
-@minLength(1)
-@description('Optional. Reasoning model deployment name (surfaced via the SSE reasoning channel).')
-param reasoningModelName string = 'gpt-5-mini'
-
-@description('Optional. Reasoning model version.')
-param reasoningModelVersion string = '2025-08-07'
-
-@description('Optional. SKU for the reasoning model deployment.')
-param reasoningModelDeploymentType string = 'GlobalStandard'
-
-@minValue(1)
-@description('Optional. Token capacity for the reasoning model.')
-param reasoningModelCapacity int = 50
 
 @minLength(1)
 @description('Optional. Embedding model deployment name (used by Foundry IQ and the LangGraph indexer).')
@@ -118,7 +107,12 @@ param existingFoundryProjectResourceId string = ''
 param enableTelemetry bool = true
 
 @description('Optional. Deploy Log Analytics + Application Insights and wire diagnostic settings on every applicable resource.')
-param enableMonitoring bool = false
+param enableMonitoring bool = true
+
+@minValue(30)
+@maxValue(730)
+@description('Optional. Days the Log Analytics workspace keeps logs available to query (the workspace default retention, which tables without their own setting follow).')
+param logAnalyticsRetentionInDays int = 365
 
 @description('Optional. Higher SKUs and autoscaling on App Service Plan, Container Apps, Search, and PostgreSQL.')
 param enableScalability bool = false
@@ -127,7 +121,7 @@ param enableScalability bool = false
 param enableRedundancy bool = false
 
 @description('Optional. Deploy a VNet, private endpoints, and disable public network access on data-plane resources. Wires the regional VNet (`modules/virtualNetwork.bicep`), private DNS zones, private endpoints for every data-plane resource, regional VNet integration for compute, and Bastion. Setting this to true is the WAF-aligned topology and requires no follow-up tasks; flipping it back to false re-enables public endpoints with default firewall rules.')
-param enablePrivateNetworking bool = false
+param enablePrivateNetworking bool = true
 
 // ============================================================================
 // Parameters — AVM-specific (ignored when deploymentFlavor = 'bicep')
@@ -157,6 +151,22 @@ param createdBy string?
 @allowed(['User', 'ServicePrincipal'])
 @description('Optional. Principal type of the deploying user.')
 param deployingUserPrincipalType string = 'User'
+
+// ===================== //
+// Authentication        //
+// ===================== //
+
+@description('Optional. Whether Microsoft Entra ID sign-in (Easy Auth) fronts the frontend Container App. Sets its EASY_AUTH_ENABLED flag so the frontend proxy forwards the identity headers Easy Auth sets and drops them otherwise. Easy Auth itself is configured by the postprovision hook.')
+param enableEasyAuth bool = false
+
+// ===================== //
+// Edge                  //
+// ===================== //
+
+@description('Optional. Prepare for the Application Gateway WAF edge that infra/main.bicep deploys: adds the appgateway subnet, makes the Container Apps environment internal, and resolves its default domain privately inside the VNet. Takes effect only with enablePrivateNetworking. The environment\'s internal setting is fixed at creation, so changing this needs the environment recreated (see docs/app_gateway_waf.md).')
+param enableAppGateway bool = false
+
+var internalContainerAppsEnvironment = enablePrivateNetworking && enableAppGateway
 
 // ===================== //
 // Variables             //
@@ -198,6 +208,7 @@ var cosmosDbZoneRedundantHaRegionPairs = {
   eastus: 'centralus'
   eastus2: 'centralus'
   japaneast: 'australiaeast'
+  malaysiawest: 'southeastasia' // No paired region; the nearest region with availability zones.
   northeurope: 'westeurope'
   southeastasia: 'eastasia'
   uksouth: 'westeurope'
@@ -219,7 +230,8 @@ var replicaRegionPairs = {
   uksouth: 'westeurope'
   westeurope: 'northeurope'
 }
-var replicaLocation = replicaRegionPairs[location]
+// Regions outside the workspace replication region groups (for example malaysiawest) have no entry, so their workspace isn't replicated.
+var replicaLocation = replicaRegionPairs[?location] ?? ''
 
 // WAF: Diagnostic settings helper — reused across modules
 var monitoringDiagnosticSettings = enableMonitoring ? [{ workspaceResourceId: logAnalyticsWorkspaceResourceId }] : []
@@ -259,19 +271,6 @@ var aiModelDeployments = [
     sku: {
       name: gptModelDeploymentType
       capacity: gptModelCapacity
-    }
-    raiPolicyName: 'Microsoft.DefaultV2'
-  }
-  {
-    name: reasoningModelName
-    model: {
-      format: 'OpenAI'
-      name: reasoningModelName
-      version: reasoningModelVersion
-    }
-    sku: {
-      name: reasoningModelDeploymentType
-      capacity: reasoningModelCapacity
     }
     raiPolicyName: 'Microsoft.DefaultV2'
   }
@@ -350,10 +349,10 @@ module logAnalyticsWorkspace './modules/monitoring/log-analytics.bicep' = if (en
     location: location
     tags: allTags
     enableTelemetry: enableTelemetry
-    retentionInDays: enableRedundancy ? 90 : 30
+    retentionInDays: logAnalyticsRetentionInDays
     publicNetworkAccessForIngestion: enablePrivateNetworking ? 'Disabled' : 'Enabled'
     publicNetworkAccessForQuery: enablePrivateNetworking ? 'Disabled' : 'Enabled'
-    enableReplication: enableRedundancy
+    enableReplication: enableRedundancy && !empty(replicaLocation)
     replicationLocation: replicaLocation
     dailyQuotaGb: enableRedundancy ? '10' : ''
     dataSources: enablePrivateNetworking
@@ -423,6 +422,7 @@ module virtualNetwork './modules/networking/virtual-network.bicep' = if (enableP
     location: location
     tags: allTags
     addressPrefixes: ['10.0.0.0/20'] // 4096 addresses (enough for 8 /23 subnets or 16 /24)
+    includeAppGatewaySubnet: internalContainerAppsEnvironment
     logAnalyticsWorkspaceId: (enableMonitoring || useExistingLogAnalytics) ? logAnalyticsWorkspaceResourceId : ''
     resourceSuffix: solutionSuffix
     enableTelemetry: enableTelemetry
@@ -1055,6 +1055,36 @@ module containerAppsEnv './modules/compute/container-app-environment.bicep' = {
     enableMonitoring: enableMonitoring
     logAnalyticsWorkspaceResourceId: enableMonitoring ? logAnalyticsWorkspace!.outputs.resourceId : ''
     infrastructureSubnetId: enablePrivateNetworking ? virtualNetwork!.outputs.containerSubnetResourceId : null
+    enablePrivateNetworking: internalContainerAppsEnvironment
+  }
+}
+
+// Internal environment: its default domain (and every app FQDN under it)
+// resolves to the environment's private IP inside the VNet, for the
+// Application Gateway backends and the jumpbox.
+module containerAppsEnvDnsZone './modules/networking/private-dns-zone.bicep' = if (internalContainerAppsEnvironment) {
+  name: take('module.private-dns-zone.cae.${solutionName}', 64)
+  params: {
+    name: containerAppsEnv.outputs.defaultDomain
+    tags: allTags
+    enableTelemetry: enableTelemetry
+    virtualNetworkLinks: [
+      {
+        name: take('vnetlink-${virtualNetwork!.outputs.name}-cae', 80)
+        virtualNetworkResourceId: virtualNetwork!.outputs.resourceId
+      }
+    ]
+    a: [
+      for recordName in ['*', '@']: {
+        name: recordName
+        ttl: 3600
+        aRecords: [
+          {
+            ipv4Address: containerAppsEnv.outputs.staticIp
+          }
+        ]
+      }
+    ]
   }
 }
 
@@ -1080,6 +1110,7 @@ module backendContainerApp './modules/compute/container-app.bicep' = {
       systemAssigned: true, userAssignedResourceIds: [userAssignedIdentity.outputs.resourceId]
     }
     workloadProfileName: 'Consumption'
+    ingressExternal: false
     ingressTargetPort: 8000
     scaleSettings: {
       minReplicas: 1
@@ -1091,8 +1122,10 @@ module backendContainerApp './modules/compute/container-app.bicep' = {
         // image: '${containerRegistryEndpoint}/rag-backend:${imageTag}'
         image: sampleContainerImage
         resources: {
-          cpu: any(enableScalability ? '1.0' : '0.5')
-          memory: enableScalability ? '2.0Gi' : '1.0Gi'
+          // Admin upload buffers the whole file in memory, so this must
+          // clear MAX_UPLOAD_SIZE_BYTES (200 MiB) with headroom.
+          cpu: any('1.0')
+          memory: '2.0Gi'
         }
         env: concat(
           [
@@ -1124,14 +1157,18 @@ module backendContainerApp './modules/compute/container-app.bicep' = {
             { name: 'AZURE_CONTENT_SAFETY_ENABLED', value: 'true' }
             { name: 'AZURE_CONTENT_SAFETY_ENDPOINT', value: contentSafety.outputs.endpoint }
             { name: 'CWYD_ORCHESTRATOR_NAME', value: databaseType == 'postgresql' ? 'langgraph' : 'agent_framework' }
+            { name: 'CWYD_WEB_SEARCH_ALLOWED_DOMAINS', value: webSearchAllowedDomains }
             { name: 'AZURE_STORAGE_ACCOUNT_NAME', value: storageAccount.outputs.name }
             { name: 'AZURE_DOCUMENTS_CONTAINER', value: documentsContainerName }
             { name: 'AZURE_DOC_PROCESSING_QUEUE', value: docProcessingQueueName }
             { name: 'AZURE_INGESTION_TRIGGER', value: ingestionTrigger }
           ],
+          // The backend reads the typed `AZURE_`-prefixed name
+          // (ObservabilitySettings.app_insights_connection_string), not
+          // the platform-default APPLICATIONINSIGHTS_CONNECTION_STRING.
           enableMonitoring
           ? [
-              { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: applicationInsights!.outputs.connectionString }
+              { name: 'AZURE_APP_INSIGHTS_CONNECTION_STRING', value: applicationInsights!.outputs.connectionString }
             ]
           : []
         )
@@ -1176,6 +1213,7 @@ module frontendContainerApp './modules/compute/container-app.bicep' = {
           [
             { name: 'VITE_BACKEND_URL', value: 'https://${backendContainerApp.outputs.fqdn}' }
             { name: 'BACKEND_API_URL', value: 'https://${backendContainerApp.outputs.fqdn}' }
+            { name: 'EASY_AUTH_ENABLED', value: enableEasyAuth ? 'true' : 'false' }
           ],
           enableMonitoring
           ? [
@@ -1207,6 +1245,10 @@ module functionContainerApp './modules/compute/container-app.bicep' = {
       systemAssigned: true, userAssignedResourceIds: [userAssignedIdentity.outputs.resourceId]
     }
     workloadProfileName: 'Consumption'
+    // Queue triggers only. Ingress stays enabled because Functions on Container
+    // Apps needs it for event-driven autoscaling, but it is limited to the
+    // environment so the Functions host is not reachable from the internet.
+    ingressExternal: false
     ingressTargetPort: 80
     scaleSettings: {
       minReplicas: 1
@@ -1217,8 +1259,15 @@ module functionContainerApp './modules/compute/container-app.bicep' = {
         name: 'function'
         image: sampleContainerImage
         resources: {
-          cpu: json(enableScalability ? '1.0' : '0.5')
-          memory: enableScalability ? '2.0Gi' : '1.0Gi'
+          // Ingestion streams the blob bytes straight to Document
+          // Intelligence as an octet-stream body (see
+          // functions/core/parsers/document_intelligence_parser.py), so peak
+          // is roughly the file size plus one transport copy rather than the
+          // ~5.7x the old base64 + JSON request path cost. Sized to absorb a
+          // MAX_UPLOAD_SIZE_BYTES (200 MiB) file alongside the Functions host
+          // and the Document Intelligence response.
+          cpu: json('2.0')
+          memory: '4.0Gi'
         }
         env: concat(
           [
@@ -1228,6 +1277,7 @@ module functionContainerApp './modules/compute/container-app.bicep' = {
             { name: 'WEBSITES_ENABLE_APP_SERVICE_STORAGE', value: 'false' }
             { name: 'FUNCTIONS_WORKER_RUNTIME', value: 'python' }
             { name: 'FUNCTIONS_EXTENSION_VERSION', value: '~4' }
+            { name: 'AzureWebJobsDisableHomepage', value: 'true' }
             { name: 'AZURE_CLIENT_ID', value: userAssignedIdentity.outputs.clientId }
             { name: 'AZURE_UAMI_CLIENT_ID', value: userAssignedIdentity.outputs.clientId }
             { name: 'AZURE_TENANT_ID', value: subscription().tenantId }
@@ -1496,7 +1546,7 @@ output AZURE_OPENAI_ENDPOINT string = aiFoundryEndpoint
 @description('Foundry Project endpoint (https://<account>.services.ai.azure.com/api/projects/<project>). Required by the Microsoft Agent Framework SDK.')
 output AZURE_AI_PROJECT_ENDPOINT string = projectEndpoint
 
-@description('OpenAI-compatible API version pinned for the GPT + reasoning deployments.')
+@description('OpenAI-compatible API version pinned for the chat deployment.')
 output AZURE_OPENAI_API_VERSION string = azureOpenAiApiVersion
 
 @description('Azure AI Agents API version pinned for the Foundry Project endpoint.')
@@ -1504,9 +1554,6 @@ output AZURE_AI_AGENT_API_VERSION string = azureAiAgentApiVersion
 
 @description('Deployment name of the chat-completions GPT model.')
 output AZURE_OPENAI_GPT_DEPLOYMENT string = gptModelName
-
-@description('Deployment name of the o-series reasoning model (output flows on the SSE `reasoning` channel).')
-output AZURE_OPENAI_REASONING_DEPLOYMENT string = reasoningModelName
 
 @description('Deployment name of the embedding model used by the indexing pipeline.')
 output AZURE_OPENAI_EMBEDDING_DEPLOYMENT string = embeddingModelName
@@ -1588,10 +1635,25 @@ output AZURE_INGESTION_TRIGGER string = ingestionTrigger
 @description('Public URL of the backend Container App (FastAPI + LangGraph/Agent Framework).')
 output AZURE_BACKEND_URL string = 'https://${backendContainerApp.outputs.fqdn}'
 
+@description('Backend Container App name.')
+output AZURE_BACKEND_APP_NAME string = backendContainerApp.outputs.name
+
 @description('Public URL of the frontend Container App (React/Vite SPA proxy). Backend CORS must allow this origin.')
 output AZURE_FRONTEND_URL string = 'https://${frontendContainerApp.outputs.fqdn}'
 
-@description('Public URL of the Function App hosting the indexing pipeline.')
+@description('Frontend Container App name; consumed by the postprovision Easy Auth hook.')
+output AZURE_FRONTEND_APP_NAME string = frontendContainerApp.outputs.name
+
+@description('FQDN of the frontend Container App (resolvable only inside the VNet when the environment is internal).')
+output AZURE_FRONTEND_FQDN string = frontendContainerApp.outputs.fqdn
+
+@description('Resource ID of the Application Gateway subnet. Empty unless enableAppGateway and enablePrivateNetworking are true.')
+output AZURE_APP_GATEWAY_SUBNET_ID string = internalContainerAppsEnvironment ? virtualNetwork!.outputs.appGatewaySubnetResourceId : ''
+
+@description('Resource ID of the Log Analytics workspace (new or existing). Empty when monitoring is off.')
+output AZURE_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID string = logAnalyticsWorkspaceResourceId
+
+@description('Internal URL of the Function App hosting the indexing pipeline; reachable only from apps in the same Container Apps environment.')
 output AZURE_FUNCTION_APP_URL string = 'https://${functionContainerApp.outputs.fqdn}'
 
 @description('Function App resource name (used by azd to deploy the function package).')
@@ -1602,6 +1664,7 @@ output AZURE_CONTAINER_REGISTRY_ENDPOINT string = containerRegistry.outputs.logi
 
 @description('Container Registry resource name.')
 output AZURE_CONTAINER_REGISTRY_NAME string = containerRegistry.outputs.name
+output AZURE_CONTAINER_APPS_ENVIRONMENT_ID string = containerAppsEnv.outputs.resourceId
 
 // --- Conditional: monitoring ---
 

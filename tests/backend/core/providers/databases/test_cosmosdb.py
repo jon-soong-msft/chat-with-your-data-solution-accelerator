@@ -25,7 +25,14 @@ from backend.core.providers.databases.cosmosdb import (
     CosmosSystemPartition,
 )
 from backend.core.settings import AppSettings, DatabaseSettings
-from backend.core.types import AdminAuditEntry, ChatMessage, RuntimeConfig
+from backend.core.types import (
+    AdminAuditAction,
+    AdminAuditEntry,
+    ChatMessage,
+    RuntimeConfig,
+    UserAuditAction,
+    UserAuditEntry,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -106,13 +113,15 @@ def test_cosmos_item_type_membership_is_frozen() -> None:
     persistence model in the shared chat-history container), so
     membership is locked here. `CONFIG` is for the runtime-config
     row; `AGENT` is for the agent-id registry; `ADMIN_AUDIT` is for
-    the append-only admin-audit log."""
+    the append-only admin-audit log; `USER_AUDIT` is for the
+    append-only user-audit log."""
     assert {member.value for member in CosmosItemType} == {
         "conversation",
         "message",
         "agent",
         "config",
         "admin_audit",
+        "user_audit",
     }
 
 
@@ -1137,7 +1146,33 @@ async def test_write_admin_audit_writes_canonical_shape() -> None:
     assert body["action"] == "patch_config"
     assert body["before"] == before.model_dump(mode="json")
     assert body["after"] == after.model_dump(mode="json")
+    assert body["actorName"] == ""
+    assert body["target"] == ""
+    assert body["metadata"] == {}
     assert body["createdAt"]  # ISO-8601 timestamp
+
+
+@pytest.mark.asyncio
+async def test_write_admin_audit_document_action_has_no_config_snapshots() -> None:
+    """A document action carries the admin's sign-in name, the document
+    it touched, and its receipt -- and no runtime-config snapshots."""
+    entry = AdminAuditEntry(
+        actor="u-admin",
+        actor_name="admin@contoso.example",
+        action=AdminAuditAction.DELETE_DOCUMENT,
+        target="report.pdf",
+        metadata={"deleted": 2, "blob_deleted": True},
+    )
+    client, container = _make_client()
+    await client.write_admin_audit(entry)
+    body = container.create_item.await_args.kwargs["body"]
+    assert body["userId"] == CosmosSystemPartition.DEFAULT
+    assert body["action"] == "delete_document"
+    assert body["actorName"] == "admin@contoso.example"
+    assert body["target"] == "report.pdf"
+    assert body["before"] is None
+    assert body["after"] is None
+    assert body["metadata"] == {"deleted": 2, "blob_deleted": True}
 
 
 @pytest.mark.asyncio
@@ -1209,3 +1244,132 @@ async def test_write_admin_audit_logs_and_reraises_on_sdk_error(
             await client.write_admin_audit(entry)
     record = _find_error_record(caplog, "write_admin_audit")
     assert record.provider == "cosmos"
+
+
+# ---------------------------------------------------------------------------
+# Admin audit read (list_admin_audit) -- feeds the admin activity log
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_admin_audit_queries_system_partition_newest_first() -> None:
+    """Single-partition query on `_system`, newest first, bounded
+    server-side by `@limit`. A row written before `actorName` /
+    `target` / `metadata` existed reads back with those defaults."""
+    rows = [
+        {
+            "id": "a2",
+            "userId": "_system",
+            "type": "admin_audit",
+            "actor": "u-admin",
+            "actorName": "admin@contoso.example",
+            "action": "delete_document",
+            "target": "report.pdf",
+            "before": None,
+            "after": None,
+            "metadata": {"deleted": 1, "blob_deleted": False},
+            "createdAt": "2026-11-16T10:00:00+00:00",
+        },
+        {
+            "id": "a1",
+            "userId": "_system",
+            "type": "admin_audit",
+            "actor": "u-admin",
+            "action": "patch_config",
+            "before": None,
+            "after": RuntimeConfig(openai_temperature=0.7).model_dump(mode="json"),
+            "createdAt": "2026-11-15T10:00:00+00:00",
+        },
+    ]
+    client, container = _make_client(container_items=rows)
+
+    records = await client.list_admin_audit(50)
+
+    kwargs = container.query_items.call_args.kwargs
+    assert kwargs["partition_key"] == CosmosSystemPartition.DEFAULT
+    assert "ORDER BY c.createdAt DESC" in kwargs["query"]
+    assert "OFFSET 0 LIMIT @limit" in kwargs["query"]
+    assert {"name": "@type", "value": CosmosItemType.ADMIN_AUDIT} in kwargs[
+        "parameters"
+    ]
+    assert {"name": "@limit", "value": 50} in kwargs["parameters"]
+    assert [r.id for r in records] == ["a2", "a1"]
+    newest, legacy = records
+    assert newest.action is AdminAuditAction.DELETE_DOCUMENT
+    assert newest.actor_name == "admin@contoso.example"
+    assert newest.target == "report.pdf"
+    assert newest.metadata == {"deleted": 1, "blob_deleted": False}
+    assert newest.created_at == "2026-11-16T10:00:00+00:00"
+    assert legacy.action is AdminAuditAction.PATCH_CONFIG
+    assert legacy.actor_name == ""
+    assert legacy.target == ""
+    assert legacy.metadata == {}
+    assert legacy.before is None
+    assert legacy.after is not None
+    assert legacy.after.openai_temperature == 0.7
+
+
+@pytest.mark.asyncio
+async def test_list_admin_audit_logs_and_reraises_on_sdk_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, container = _make_client()
+    container.query_items = MagicMock(
+        side_effect=CosmosHttpResponseError(message="boom")
+    )
+    with caplog.at_level("ERROR", logger=_LOGGER_NAME):
+        with pytest.raises(CosmosHttpResponseError):
+            await client.list_admin_audit(10)
+    record = _find_error_record(caplog, "list_admin_audit")
+    assert record.provider == "cosmos"
+
+
+# ---------------------------------------------------------------------------
+# User audit (write_user_audit) -- user-scoped, in the user's own partition
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_write_user_audit_writes_row_in_users_partition() -> None:
+    entry = UserAuditEntry(
+        user_id="u1",
+        user_name="user@contoso.example",
+        action=UserAuditAction.BLOCKED_INPUT,
+        content="blocked text",
+        metadata={"code": "content_safety", "triggered": ["Hate"]},
+    )
+    client, container = _make_client()
+    await client.write_user_audit(entry)
+    container.create_item.assert_awaited_once()
+    body = container.create_item.await_args.kwargs["body"]
+    assert body["id"]
+    assert body["userId"] == "u1"
+    assert body["type"] == CosmosItemType.USER_AUDIT
+    assert body["userName"] == "user@contoso.example"
+    assert body["action"] == "blocked_input"
+    assert body["conversationId"] is None
+    assert body["content"] == "blocked text"
+    assert body["metadata"] == {"code": "content_safety", "triggered": ["Hate"]}
+    assert body["createdAt"]
+
+
+@pytest.mark.asyncio
+async def test_write_user_audit_logs_and_reraises_on_sdk_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, container = _make_client()
+    container.create_item = AsyncMock(
+        side_effect=CosmosHttpResponseError(message="boom")
+    )
+    entry = UserAuditEntry(
+        user_id="u1",
+        action=UserAuditAction.DELETE_CONVERSATION,
+        conversation_id="c1",
+        content="Old chat",
+    )
+    with caplog.at_level("ERROR", logger=_LOGGER_NAME):
+        with pytest.raises(CosmosHttpResponseError):
+            await client.write_user_audit(entry)
+    record = _find_error_record(caplog, "write_user_audit")
+    assert record.provider == "cosmos"
+    assert record.user_id == "u1"

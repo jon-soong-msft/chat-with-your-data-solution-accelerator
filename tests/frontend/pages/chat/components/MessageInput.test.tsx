@@ -5,6 +5,7 @@ import {
   useChat,
 } from "@/pages/chat/ChatContext";
 import { MessageInput } from "@/pages/chat/components/MessageInput";
+import { DEFAULT_SUGGESTED_QUESTIONS } from "@/pages/chat/components/suggestedQuestions";
 import { streamChat } from "@/api/streamChat";
 import type { StreamEvent } from "@/models/chat";
 import { useSpeechRecognition } from "@/hooks/useSpeechRecognition";
@@ -64,8 +65,8 @@ function renderInput() {
   );
 }
 
-function getField(): HTMLInputElement {
-  return screen.getByLabelText(/message/i) as HTMLInputElement;
+function getField(): HTMLTextAreaElement {
+  return screen.getByLabelText(/message/i) as HTMLTextAreaElement;
 }
 
 function getSend(): HTMLButtonElement {
@@ -172,6 +173,32 @@ describe("MessageInput (preserved behavior)", () => {
     await submit("   hi   ");
     await waitFor(() => {
       expect(probeMessages()[0].content).toBe("hi");
+    });
+  });
+
+  it("inserts a newline with Shift+Enter without submitting", () => {
+    renderInput();
+    const field = getField();
+    fireEvent.change(field, { target: { value: "first line" } });
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    fireEvent.change(field, { target: { value: "first line\nsecond line" } });
+
+    expect(field.value).toBe("first line\nsecond line");
+    expect(probeMessages()).toEqual([]);
+    expect(streamChatMock).not.toHaveBeenCalled();
+  });
+
+  it("submits the draft with Enter", async () => {
+    renderInput();
+    const field = getField();
+    fireEvent.change(field, { target: { value: "hello from keyboard" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(probeMessages()[0]).toMatchObject({
+        role: "user",
+        content: "hello from keyboard",
+      });
     });
   });
 
@@ -337,10 +364,19 @@ describe("MessageInput SSE wiring", () => {
     act(() => def.end());
   });
 
-  it("ignores tool frames (out of scope for the demo)", async () => {
+  it("captures tool frames into the assistant message's toolCalls", async () => {
     streamChatMock.mockReturnValue(
       iterableOf([
-        { channel: "tool", content: "ran", metadata: {} },
+        {
+          channel: "tool",
+          content: "web_search",
+          metadata: { id: "call-1", type: "function", arguments: '{"q":"benefits"}' },
+        },
+        {
+          channel: "tool",
+          content: "search_knowledge_base",
+          metadata: { id: "call-2", type: "function" },
+        },
         { channel: "answer", content: "done", metadata: {} },
       ]),
     );
@@ -352,6 +388,127 @@ describe("MessageInput SSE wiring", () => {
       expect(m.streaming).toBe(false);
       expect(m.content).toBe("done");
       expect(m.reasoning).toEqual([]);
+      expect(m.toolCalls).toHaveLength(2);
+      expect(m.toolCalls[0]).toMatchObject({
+        id: "call-1",
+        name: "web_search",
+        arguments: '{"q":"benefits"}',
+      });
+      expect(m.toolCalls[1]).toMatchObject({
+        id: "call-2",
+        name: "search_knowledge_base",
+        arguments: "",
+      });
+      // Client-measured timing: non-negative numbers, and the first
+      // call's elapsedMs/stepMs are equal since there is no prior
+      // tool call to measure a gap from.
+      for (const tc of m.toolCalls) {
+        expect(typeof tc.elapsedMs).toBe("number");
+        expect(typeof tc.stepMs).toBe("number");
+        expect(tc.elapsedMs).toBeGreaterThanOrEqual(0);
+        expect(tc.stepMs).toBeGreaterThanOrEqual(0);
+      }
+      expect(m.toolCalls[0].elapsedMs).toBe(m.toolCalls[0].stepMs);
+      expect(m.toolCalls[1].elapsedMs).toBeGreaterThanOrEqual(
+        m.toolCalls[1].stepMs,
+      );
+    });
+  });
+
+  it("attributes time spent reasoning before the first tool call to 'Thinking', not to that tool's own stepMs", async () => {
+    // Regression test: stepMs for a tool call used to be measured
+    // from the turn's start, so any reasoning that happened first (the
+    // swim lane's "Thinking" segment) got silently folded into the
+    // first tool call's own duration instead, collapsing "Thinking" to
+    // 0ms. A real reasoning frame must now reset the milestone clock,
+    // so the first tool's stepMs reflects only the gap since that
+    // frame, not since the turn started.
+    const def = deferredIterable();
+    streamChatMock.mockReturnValue(def.iterable);
+    renderInput();
+    await submit("hi");
+
+    act(() =>
+      def.emit({ channel: "reasoning", content: "thinking…", metadata: {} }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    act(() =>
+      def.emit({ channel: "tool", content: "web_search", metadata: {} }),
+    );
+    act(() => def.end());
+
+    await waitFor(() => {
+      const m = probeMessages()[1];
+      expect(m.toolCalls).toHaveLength(1);
+      const [toolCall] = m.toolCalls;
+      // elapsedMs covers the full gap since the turn started
+      // (including the ~40ms reasoning pause); stepMs covers only the
+      // gap since the reasoning frame, so it must be strictly smaller.
+      expect(toolCall.stepMs).toBeLessThan(toolCall.elapsedMs);
+    });
+  });
+
+  it("falls back to a generated id for a tool frame missing metadata.id", async () => {
+    streamChatMock.mockReturnValue(
+      iterableOf([
+        { channel: "tool", content: "web_search", metadata: {} },
+        { channel: "answer", content: "done", metadata: {} },
+      ]),
+    );
+    renderInput();
+    await submit("hi");
+
+    await waitFor(() => {
+      const m = probeMessages()[1];
+      expect(m.toolCalls).toHaveLength(1);
+      expect(m.toolCalls[0].name).toBe("web_search");
+      expect(typeof m.toolCalls[0].id).toBe("string");
+      expect(m.toolCalls[0].id.length).toBeGreaterThan(0);
+    });
+  });
+
+  it("stamps requestStartedAt / firstAnswerAt / finishedAt across the turn", async () => {
+    streamChatMock.mockReturnValue(
+      iterableOf([
+        { channel: "tool", content: "web_search", metadata: {} },
+        { channel: "answer", content: "partial ", metadata: {} },
+        { channel: "answer", content: "done", metadata: {} },
+      ]),
+    );
+    renderInput();
+    const before = Date.now();
+    await submit("hi");
+
+    await waitFor(() => {
+      const m = probeMessages()[1];
+      expect(m.streaming).toBe(false);
+      expect(typeof m.requestStartedAt).toBe("number");
+      expect(typeof m.firstAnswerAt).toBe("number");
+      expect(typeof m.finishedAt).toBe("number");
+      // Chronological ordering: send <= requestStartedAt <= firstAnswerAt
+      // <= finishedAt <= now.
+      expect(m.requestStartedAt).toBeGreaterThanOrEqual(before);
+      expect(m.firstAnswerAt).toBeGreaterThanOrEqual(m.requestStartedAt);
+      expect(m.finishedAt).toBeGreaterThanOrEqual(m.firstAnswerAt);
+      expect(m.finishedAt).toBeLessThanOrEqual(Date.now());
+    });
+  });
+
+  it("stamps firstAnswerAt only once even across multiple answer frames", async () => {
+    streamChatMock.mockReturnValue(
+      iterableOf([
+        { channel: "answer", content: "a", metadata: {} },
+        { channel: "answer", content: "b", metadata: {} },
+        { channel: "answer", content: "c", metadata: {} },
+      ]),
+    );
+    renderInput();
+    await submit("hi");
+
+    await waitFor(() => {
+      const m = probeMessages()[1];
+      expect(m.content).toBe("abc");
+      expect(typeof m.firstAnswerAt).toBe("number");
     });
   });
 
@@ -442,6 +599,45 @@ describe("MessageInput SSE wiring", () => {
       const m = probeMessages()[1];
       expect(m.error).toBe("boom");
       expect(m.streaming).toBe(false);
+    });
+  });
+
+  it("keeps the error frame's code alongside the inline error", async () => {
+    streamChatMock.mockReturnValue(
+      iterableOf([
+        {
+          channel: "error",
+          content: "Input was blocked by the content safety guard.",
+          metadata: { code: "content_safety" },
+        },
+      ]),
+    );
+    renderInput();
+    await submit("hi");
+
+    await waitFor(() => {
+      const m = probeMessages()[1];
+      expect(m.error).toMatch(/blocked/);
+      expect(m.errorCode).toBe("content_safety");
+    });
+  });
+
+  it("flags a grounding rejection and still shows its reasoning text", async () => {
+    const note = "Post-prompt groundedness check failed; replacing answer with filter message.";
+    streamChatMock.mockReturnValue(
+      iterableOf([
+        { channel: "reasoning", content: note, metadata: { code: "post_prompt_filtered" } },
+        { channel: "answer", content: "Sorry, please rephrase.", metadata: {} },
+      ]),
+    );
+    renderInput();
+    await submit("hi");
+
+    await waitFor(() => {
+      const m = probeMessages()[1];
+      expect(m.groundingRejected).toBe(true);
+      expect(m.reasoning).toEqual([note]);
+      expect(m.content).toBe("Sorry, please rephrase.");
     });
   });
 
@@ -587,7 +783,52 @@ describe("MessageInput cancel button", () => {
       expect(m.streaming).toBe(false);
       expect(m.content).toBe("partial");
       expect(m.error ?? null).toBeNull();
+      expect(typeof m.finishedAt).toBe("number");
     });
+  });
+});
+
+describe("MessageInput pending prompt", () => {
+  beforeEach(() => {
+    streamChatMock.mockReset();
+    streamChatMock.mockReturnValue(iterableOf([]));
+  });
+
+  afterEach(() => {
+    streamChatMock.mockReset();
+  });
+
+  function QueuePromptButton({ prompt }: { prompt: string }) {
+    const { dispatch } = useChat();
+    return (
+      <button
+        type="button"
+        data-testid="queue-prompt"
+        onClick={() => {
+          dispatch({ type: "submit_prompt", prompt });
+        }}
+      />
+    );
+  }
+
+  it("sends a queued prompt as the user message", async () => {
+    const question = DEFAULT_SUGGESTED_QUESTIONS[0]!;
+    render(
+      <ChatProvider>
+        <MessageInput />
+        <QueuePromptButton prompt={question} />
+        <Probe />
+      </ChatProvider>,
+    );
+    fireEvent.click(screen.getByTestId("queue-prompt"));
+
+    await waitFor(() => {
+      expect(streamChatMock).toHaveBeenCalledTimes(1);
+    });
+    expect(streamChatMock.mock.calls[0]![0]).toEqual([
+      { role: "user", content: question },
+    ]);
+    expect(probeMessages()[0]).toMatchObject({ role: "user", content: question });
   });
 });
 

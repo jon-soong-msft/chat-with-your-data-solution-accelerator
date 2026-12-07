@@ -1,12 +1,9 @@
 /**
- * Shared citation-token utility for the two surfaces that render document
- * citations as superscripts: the answer body (`parseAnswer`) and the
- * reasoning panel (`superscriptReasoningCitations`). Both rewrite their
- * markers into the `^N^` token that `remark-supersub` turns into a
- * `<sup>`, and both then collapse runs of the same superscript (separated
- * only by whitespace) down to one. That collapse is the single shared
- * step, defined here once so both surfaces behave identically from one
- * definition.
+ * Citation-token utility for the reasoning panel
+ * (`superscriptReasoningCitations`), which rewrites its markers into the
+ * `^N^` token that `remark-supersub` turns into a `<sup>` and then
+ * collapses runs of the same superscript (separated only by whitespace)
+ * down to one.
  */
 
 // Runs of the same superscript token, separated only by whitespace, that

@@ -23,12 +23,20 @@ from backend.core.providers.agents.base import BaseAgentsProvider
 from backend.core.providers.databases.base import BaseDatabaseClient
 from backend.core.settings import AppSettings
 from backend.core.tools.content_safety import rai_check
-from backend.core.types import RuntimeConfig
-from backend.models.admin import AdminConfig
+from backend.core.types import AdminAuditEntry, AdminAuditRecord, RuntimeConfig
+from backend.models.admin import (
+    AdminActivityEntry,
+    AdminConfig,
+    AdminConfigChange,
+    WRITABLE_FIELDS,
+)
 
 __all__ = [
     "ConfigResolutionError",
+    "build_admin_activity_entry",
+    "config_changes",
     "host_only",
+    "record_admin_audit",
     "resolve_effective_config",
     "utcnow_iso",
     "validate_prompt_with_rai",
@@ -122,6 +130,78 @@ def utcnow_iso() -> str:
     so persisted ``RuntimeConfig`` rows are comparable across providers.
     """
     return datetime.now(UTC).isoformat()
+
+
+def config_changes(
+    before: RuntimeConfig | None,
+    after: RuntimeConfig | None,
+) -> list[AdminConfigChange]:
+    """Return the writable runtime-config fields that differ between two
+    snapshots, in `RuntimeConfig` declaration order.
+
+    A `None` `before` reads as "no overrides yet" (`RuntimeConfig()`),
+    so the first-ever change lists every field it set. A `None` `after`
+    (a row that is not a configuration change) yields no changes. Only
+    `WRITABLE_FIELDS` are compared: the server-set `updated_at` /
+    `updated_by` bookkeeping changes on every PATCH and says nothing
+    about what the admin changed.
+    """
+    if after is None:
+        return []
+    prior = before if before is not None else RuntimeConfig()
+    changes: list[AdminConfigChange] = []
+    for name in RuntimeConfig.model_fields:
+        if name not in WRITABLE_FIELDS:
+            continue
+        old_value = getattr(prior, name)
+        new_value = getattr(after, name)
+        if old_value != new_value:
+            changes.append(
+                AdminConfigChange(field=name, before=old_value, after=new_value)
+            )
+    return changes
+
+
+def build_admin_activity_entry(record: AdminAuditRecord) -> AdminActivityEntry:
+    """Shape one stored admin audit row for the admin activity log.
+
+    Configuration changes are reduced to the fields they set or cleared
+    (`config_changes`) so the log never ships whole runtime-config
+    snapshots -- the answering prompt alone can run to several
+    kilobytes. Document actions pass their receipt through unchanged.
+    """
+    return AdminActivityEntry(
+        id=record.id,
+        created_at=record.created_at,
+        actor=record.actor,
+        actor_name=record.actor_name,
+        action=record.action,
+        target=record.target,
+        changes=config_changes(record.before, record.after),
+        metadata=record.metadata,
+    )
+
+
+async def record_admin_audit(db: BaseDatabaseClient, entry: AdminAuditEntry) -> None:
+    """Append `entry` to the admin audit log without failing the request.
+
+    The admin routes call this only after the audited action succeeded,
+    so the action has already taken effect: a failed audit write must
+    not turn that success into an error the admin would retry. The
+    failure is logged with the actor and action so the gap is visible
+    in Application Insights.
+    """
+    try:
+        await db.write_admin_audit(entry)
+    except Exception:  # noqa: BLE001 -- the audited action already took effect
+        logger.exception(
+            "write_admin_audit failed; the action succeeded but its audit row is missing",
+            extra={
+                "operation": "write_admin_audit",
+                "actor": entry.actor,
+                "action": entry.action,
+            },
+        )
 
 
 def resolve_effective_config(

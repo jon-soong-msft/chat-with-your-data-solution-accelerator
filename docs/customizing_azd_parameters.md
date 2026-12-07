@@ -1,7 +1,7 @@
 ---
 title: Customizing azd parameters
 description: Override the deployment parameters for Chat with Your Data before running azd up.
-ms.date: 2026-07-03
+ms.date: 2026-11-11
 ms.topic: reference
 ---
 
@@ -22,6 +22,14 @@ By default the deployment uses your environment name as a prefix to keep Azure r
 | `AZURE_ENV_NAME` | string | (prompted) | Environment name prefix for all resources (3–16 alphanumeric characters). |
 | `AZURE_LOCATION` | string | (prompted) | Region for the resource group and regional resources. |
 
+## Persona
+
+| Name | Type | Default | Purpose |
+|------|------|---------|---------|
+| `CWYD_PERSONA` | string | `default` | Persona package (`personas/<id>/`) for this deployment: the assistant's name and prompt identity, the web app branding and starter questions, the AI Office, and the Microsoft 365 app branding. `azd up` builds the images for it, and the preprovision hook applies the deployment settings it owns. See [Persona packages](../personas/README.md). |
+
+A persona can own any parameter on this page by listing it in its `deployment.env`; the preprovision hook then writes the persona's value into the azd environment before every provision, replacing a different value.
+
 ## Database
 
 The database type is chosen once and is locked after deployment. It sets both the chat-history store and the retrieval index.
@@ -37,14 +45,10 @@ See [Chat history](chat_history.md) and [PostgreSQL](postgreSQL.md).
 | Name | Type | Default | Purpose |
 |------|------|---------|---------|
 | `AZURE_AI_SERVICE_LOCATION` | string | (`AZURE_LOCATION`) | Region for Azure AI Services and Foundry; restricted to regions with capacity for the chat model. |
-| `AZURE_GPT_MODEL_NAME` | string | `gpt-5.4-mini` | Chat model name. |
-| `AZURE_GPT_MODEL_VERSION` | string | `2026-03-17` | Chat model version. |
+| `AZURE_GPT_MODEL_NAME` | string | `gpt-5.6-sol` | Chat model name. |
+| `AZURE_GPT_MODEL_VERSION` | string | `2026-07-09` | Chat model version. |
 | `AZURE_GPT_MODEL_DEPLOYMENT_TYPE` | string | `GlobalStandard` | Chat model deployment type. |
 | `AZURE_GPT_MODEL_CAPACITY` | integer | `50` | Chat model capacity (TPM, thousands). |
-| `AZURE_REASONING_MODEL_NAME` | string | `gpt-5-mini` | Reasoning model name. |
-| `AZURE_REASONING_MODEL_VERSION` | string | `2025-08-07` | Reasoning model version. |
-| `AZURE_REASONING_MODEL_DEPLOYMENT_TYPE` | string | `GlobalStandard` | Reasoning model deployment type. |
-| `AZURE_REASONING_MODEL_CAPACITY` | integer | `50` | Reasoning model capacity (TPM, thousands). |
 | `AZURE_EMBEDDING_MODEL_NAME` | string | `text-embedding-3-small` | Embedding model name. |
 | `AZURE_EMBEDDING_MODEL_VERSION` | string | `1` | Embedding model version. |
 | `AZURE_EMBEDDING_MODEL_DEPLOYMENT_TYPE` | string | `Standard` | Embedding model deployment type. |
@@ -70,12 +74,28 @@ These flags align the deployment with the Well-Architected Framework and apply t
 |------|------|---------|---------|
 | `ENABLE_TELEMETRY` | boolean | `true` | Send anonymized module usage telemetry. |
 | `ENABLE_MONITORING` | boolean | `false` | Deploy Log Analytics and Application Insights and wire diagnostic settings. |
+| `LOG_ANALYTICS_RETENTION_DAYS` | integer | `365` | Days the Log Analytics workspace keeps logs available to query (30-730): Application Insights telemetry, container logs and resource diagnostic logs. Applies only to a workspace the deployment creates. Retention beyond the included period (31 days, or 90 for Application Insights telemetry) is billed per GB. |
 | `ENABLE_SCALABILITY` | boolean | `true` | Higher SKUs and autoscale on Container Apps, Azure AI Search, and PostgreSQL. |
 | `ENABLE_REDUNDANCY` | boolean | `false` | Zone-redundant and paired-region failover on the data and compute resources. |
 | `ENABLE_PRIVATE_NETWORKING` | boolean | `true` | Deploy a virtual network, private endpoints, and Bastion, and disable public network access on data-plane resources. |
 | `AZURE_ENV_VM_ADMIN_USERNAME` | string | (empty) | Jumpbox VM admin username (used when private networking is enabled). |
 | `AZURE_ENV_VM_ADMIN_PASSWORD` | string | (empty) | Jumpbox VM admin password (used when private networking is enabled). |
 | `AZURE_ENV_JUMPBOX_SIZE` | string | `Standard_D2s_v5` | Jumpbox VM size (used when private networking is enabled). |
+
+## Application Gateway WAF edge
+
+An optional Application Gateway WAF v2 in front of the app. Turning it on makes the Container Apps environment internal, so the gateway is the only way in from the internet. It needs the `avm` or `avm-waf` flavor and `ENABLE_PRIVATE_NETWORKING=true`. See [Application Gateway WAF edge](app_gateway_waf.md), including how to turn it on for an existing deployment.
+
+| Name | Type | Default | Purpose |
+|------|------|---------|---------|
+| `ENABLE_APP_GATEWAY` | boolean | `false` | Deploy the gateway and make the Container Apps environment internal. |
+| `APP_GATEWAY_WAF_MODE` | string | `Prevention` | `Prevention` blocks matching requests; `Detection` only logs them. |
+| `APP_GATEWAY_HOSTNAME` | string | (empty) | Your own host name. Needs your own certificate and a DNS CNAME record. Empty uses `<label>.<REGION>.cloudapp.azure.com`. |
+| `APP_GATEWAY_CERT_PFX_PATH` | string | (empty) | Path to your own PFX certificate. Empty generates a self-signed certificate. |
+| `APP_GATEWAY_CERT_PASSWORD` | string | (generated) | Password of your PFX; generated for the self-signed certificate. |
+| `APP_GATEWAY_ALLOWED_COUNTRY_CODES` | string | (empty) | Comma-separated ISO country codes allowed to reach the app, for example `MY`. Empty allows every country. |
+| `ENABLE_APP_GATEWAY_DDOS_PROTECTION` | boolean | `false` | Attach Azure DDoS IP Protection to the gateway's public IP. |
+| `APP_GATEWAY_MIN_CAPACITY` | integer | `1` | Minimum gateway instances (0-10). Each reserved instance keeps capacity warm for traffic spikes and is billed as 10 capacity units even when idle; `0` bills only the capacity units used. The autoscale maximum is 10 with `ENABLE_SCALABILITY=true`, otherwise 3 or this value if higher. |
 
 ## Bring your own resources
 

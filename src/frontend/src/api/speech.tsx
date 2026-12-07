@@ -18,16 +18,14 @@ import type { SpeechConfigPayload } from "@/models/speech";
 const SPEECH_URL = "/api/speech";
 
 /**
- * Absolute base for the backend API. The backend origin comes from the
- * runtime `getBackendUrl()` seam (the `/config` `backendUrl` resolved at
- * boot, falling back to build-time `VITE_BACKEND_URL`) so one bundle
- * serves both the local Vite proxy (relative `/api/...`) and the deployed
- * split-host topology, where the frontend (App Service) and backend
- * (Container App) are different origins. Without this, a relative
- * `/api/speech` resolves against the frontend host and hits the SPA
- * catch-all (`index.html`, 200), so the JSON parse throws and the mic
- * button never gets a token. Mirrors the `backendUrl()` /
- * `apiUrl()` seam in `admin.tsx` / `conversationHistory.tsx`.
+ * Base for the backend API. The backend origin comes from the runtime
+ * `getBackendUrl()` seam, which resolves to an empty string in every
+ * deployed topology (the frontend's own `/api/*` reverse proxy handles
+ * the backend hop server-side -- see `proxy_backend` in
+ * `frontend_app.py`) and falls back to build-time `VITE_BACKEND_URL`
+ * only for the Vite dev server, where `/config` doesn't exist. Mirrors
+ * the `backendUrl()` / `apiUrl()` seam in `admin.tsx` /
+ * `conversationHistory.tsx`.
  */
 function backendUrl(): string {
   return getBackendUrl();

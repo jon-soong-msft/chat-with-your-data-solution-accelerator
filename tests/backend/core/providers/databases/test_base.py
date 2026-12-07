@@ -9,11 +9,15 @@ from backend.core.providers.databases import registry as databases_registry
 from backend.core.providers.databases.base import BaseDatabaseClient
 from backend.core.settings import AppSettings
 from backend.core.types import (
+    AdminAuditAction,
     AdminAuditEntry,
+    AdminAuditRecord,
     ChatMessage,
     Conversation,
     MessageRecord,
     RuntimeConfig,
+    UserAuditAction,
+    UserAuditEntry,
 )
 
 # ---------------------------------------------------------------------------
@@ -76,6 +80,23 @@ class _StubDatabaseClient(BaseDatabaseClient):
         return None
 
     async def write_admin_audit(self, entry: AdminAuditEntry) -> None:
+        return None
+
+    async def list_admin_audit(self, limit: int) -> Sequence[AdminAuditRecord]:
+        return []
+
+    async def write_user_audit(self, entry: UserAuditEntry) -> None:
+        return None
+
+
+class _AuditLogMethods:
+    """`list_admin_audit` + `write_user_audit` stubs mixed into the
+    partial subclasses below, so each misses only the method it tests."""
+
+    async def list_admin_audit(self, limit: int) -> Sequence[AdminAuditRecord]:
+        return []
+
+    async def write_user_audit(self, entry: UserAuditEntry) -> None:
         return None
 
 
@@ -171,7 +192,7 @@ def test_subclass_missing_get_agent_id_remains_abstract() -> None:
     runtime.
     """
 
-    class _MissingAgentRegistry(BaseDatabaseClient):
+    class _MissingAgentRegistry(_AuditLogMethods, BaseDatabaseClient):
         # Re-implements every chat-history method from `_StubDatabaseClient`
         # but deliberately omits `get_agent_id`.
         async def list_conversations(self, user_id: str) -> Sequence[Conversation]:
@@ -248,7 +269,7 @@ def test_subclass_missing_upsert_agent_id_remains_abstract() -> None:
     fail to persist a fresh one, and silently re-create on every
     request."""
 
-    class _MissingUpsert(BaseDatabaseClient):
+    class _MissingUpsert(_AuditLogMethods, BaseDatabaseClient):
         async def list_conversations(self, user_id: str) -> Sequence[Conversation]:
             return []
 
@@ -327,7 +348,7 @@ def test_subclass_missing_get_runtime_config_remains_abstract() -> None:
     UI would surface a 500 instead of a clean 'not configured' state.
     """
 
-    class _MissingGetRuntimeConfig(BaseDatabaseClient):
+    class _MissingGetRuntimeConfig(_AuditLogMethods, BaseDatabaseClient):
         async def list_conversations(self, user_id: str) -> Sequence[Conversation]:
             return []
 
@@ -413,7 +434,7 @@ def test_subclass_missing_upsert_runtime_config_remains_abstract() -> None:
     fail to persist the merged update, and silently drop every
     operator override."""
 
-    class _MissingUpsertRuntimeConfig(BaseDatabaseClient):
+    class _MissingUpsertRuntimeConfig(_AuditLogMethods, BaseDatabaseClient):
         async def list_conversations(self, user_id: str) -> Sequence[Conversation]:
             return []
 
@@ -497,7 +518,7 @@ def test_subclass_missing_write_admin_audit_remains_abstract() -> None:
     the "who flipped temperature to 0.7?" forensic question that
     motivated the audit log."""
 
-    class _MissingWriteAdminAudit(BaseDatabaseClient):
+    class _MissingWriteAdminAudit(_AuditLogMethods, BaseDatabaseClient):
         async def list_conversations(self, user_id: str) -> Sequence[Conversation]:
             return []
 
@@ -578,3 +599,67 @@ async def test_stub_write_admin_audit_returns_none_and_does_not_raise() -> None:
         after=RuntimeConfig(openai_temperature=0.7),
     )
     assert await client.write_admin_audit(entry) is None
+
+
+# ---------------------------------------------------------------------------
+# Audit-log read + user-audit contract (list_admin_audit, write_user_audit)
+# ---------------------------------------------------------------------------
+
+
+def _stub_without(method: str) -> type[BaseDatabaseClient]:
+    """A copy of `_StubDatabaseClient` that omits `method`."""
+    namespace = {
+        name: value
+        for name, value in vars(_StubDatabaseClient).items()
+        if callable(value) and not name.startswith("__") and name != method
+    }
+    return type(f"_Missing_{method}", (BaseDatabaseClient,), namespace)
+
+
+@pytest.mark.parametrize("method", ["list_admin_audit", "write_user_audit"])
+def test_subclass_missing_audit_method_remains_abstract(method: str) -> None:
+    """Both audit methods are part of the ABC contract: a client that
+    omits either cannot be instantiated, so the activity log and the
+    user audit trail can never silently no-op on a provider."""
+    partial = _stub_without(method)
+    assert method in partial.__abstractmethods__
+    with pytest.raises(TypeError):
+        partial(settings=MagicMock(spec=AppSettings), credential=MagicMock())
+
+
+@pytest.mark.asyncio
+async def test_stub_audit_methods_honor_contract_return_types() -> None:
+    client = _StubDatabaseClient(
+        settings=MagicMock(spec=AppSettings),
+        credential=MagicMock(),
+    )
+    assert list(await client.list_admin_audit(10)) == []
+    entry = UserAuditEntry(
+        user_id="u1",
+        action=UserAuditAction.DELETE_CONVERSATION,
+        conversation_id="c1",
+        content="Old chat",
+    )
+    assert await client.write_user_audit(entry) is None
+
+
+def test_admin_audit_entry_coerces_wire_action_string() -> None:
+    """Rows persisted before `AdminAuditAction` existed store the bare
+    string; it must still validate into the enum member."""
+    entry = AdminAuditEntry(actor="u-admin", action="patch_config")
+    assert entry.action is AdminAuditAction.PATCH_CONFIG
+    assert entry.after is None
+    assert entry.target == ""
+    assert entry.metadata == {}
+
+
+def test_admin_audit_record_extends_entry_with_id_and_time() -> None:
+    record = AdminAuditRecord(
+        id="row-1",
+        created_at="2026-11-16T09:30:00+00:00",
+        actor="u-admin",
+        action=AdminAuditAction.DELETE_DOCUMENT,
+        target="report.pdf",
+    )
+    assert isinstance(record, AdminAuditEntry)
+    assert record.actor_name == ""

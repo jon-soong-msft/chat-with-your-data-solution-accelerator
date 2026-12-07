@@ -36,10 +36,11 @@ param solutionUniqueText string = take(uniqueString(subscription().id, resourceG
   'australiaeast'
   'eastus2'
   'japaneast'
+  'malaysiawest'
   'uksouth'
 ])
 @metadata({ azd: { type: 'location' } })
-@description('Required. Azure region for non-AI resources (Container Apps, App Service, Functions, Storage, Cosmos/Postgres). Restricted to the 4 regions where ALL three redundancy guarantees hold simultaneously: PostgreSQL Flexible Server ZoneRedundant HA (3 AZs), Cosmos DB automatic failover with paired-region replicas, and Storage GZRS. Independent of azureAiServiceLocation, which selects the model-availability region. Source: https://learn.microsoft.com/azure/reliability/regions-list and https://learn.microsoft.com/azure/postgresql/flexible-server/overview#azure-regions')
+@description('Required. Azure region for non-AI resources (Container Apps, App Service, Functions, Storage, Cosmos/Postgres). australiaeast, eastus2, japaneast and uksouth are the regions where ALL three redundancy guarantees hold simultaneously: PostgreSQL Flexible Server ZoneRedundant HA (3 AZs), Cosmos DB automatic failover with paired-region replicas, and Storage GZRS. malaysiawest has availability zones but no paired region: with enableRedundancy, Cosmos DB fails over to southeastasia, and the Log Analytics workspace isn\'t replicated because workspace replication doesn\'t support malaysiawest. malaysiawest offers no AI services, so pair it with azureAiServiceLocation southeastasia. Independent of azureAiServiceLocation, which selects the model-availability region. Source: https://learn.microsoft.com/azure/reliability/regions-list and https://learn.microsoft.com/azure/postgresql/flexible-server/overview#azure-regions')
 param location string
 
 @allowed([
@@ -49,6 +50,7 @@ param location string
   'japaneast'
   'koreacentral'
   'polandcentral'
+  'southeastasia'
   'swedencentral'
   'switzerlandnorth'
   'uaenorth'
@@ -59,13 +61,12 @@ param location string
   azd: {
     type: 'location'
     usageName: [
-      'OpenAI.GlobalStandard.gpt-5.4-mini,50'
-      'OpenAI.GlobalStandard.gpt-5-mini,50'
+      'OpenAI.GlobalStandard.gpt-5.6-sol,50'
       'OpenAI.Standard.text-embedding-3-small,100'
     ]
   }
 })
-@description('Required. Region for AI Services / Foundry deployments. Restricted to regions with GPT-5.1 GlobalStandard availability.')
+@description('Required. Region for AI Services / Foundry deployments. Restricted to regions with GPT-5.6 GlobalStandard availability. In southeastasia, text-embedding-3-small is offered only as GlobalStandard, so set embeddingModelDeploymentType to GlobalStandard.')
 param azureAiServiceLocation string
 
 // ============================================================================
@@ -86,16 +87,19 @@ param databaseType string = 'cosmosdb'
 @description('Optional. How an uploaded document is picked up for indexing. direct_enqueue: the backend admin upload enqueues the doc-processing message itself (works without an Event Grid subscription). event_grid: a storage Event Grid subscription fans BlobCreated/BlobDeleted to the blob-events queue and the blob_event Function translates each (create -> ingest, delete -> de-index), so the backend writes the blob only (no double-ingest). Flip to event_grid only after the blob_event Function blueprint is deployed.')
 param ingestionTrigger string = 'direct_enqueue'
 
+@description('Optional. Comma-separated domains the agent_framework orchestrator may ground on through the hosted Foundry web search tool (Microsoft-managed Bing, results restricted to these domains). Empty disables web search.')
+param webSearchAllowedDomains string = ''
+
 // ============================================================================
 // Parameters — AI Configuration
 // ============================================================================
 
 @minLength(1)
 @description('Optional. Primary chat model deployment name.')
-param gptModelName string = 'gpt-5.4-mini'
+param gptModelName string = 'gpt-5.6-sol'
 
 @description('Optional. Primary chat model version.')
-param gptModelVersion string = '2026-03-17'
+param gptModelVersion string = '2026-07-09'
 
 @allowed([
   'Standard'
@@ -107,24 +111,6 @@ param gptModelDeploymentType string = 'GlobalStandard'
 @minValue(1)
 @description('Optional. Token capacity (thousands of TPM) for the primary chat model.')
 param gptModelCapacity int = 50
-
-@minLength(1)
-@description('Optional. Reasoning model deployment name (surfaced via the SSE reasoning channel).')
-param reasoningModelName string = 'gpt-5-mini'
-
-@description('Optional. Reasoning model version.')
-param reasoningModelVersion string = '2025-08-07'
-
-@allowed([
-  'Standard'
-  'GlobalStandard'
-])
-@description('Optional. SKU for the reasoning model deployment.')
-param reasoningModelDeploymentType string = 'GlobalStandard'
-
-@minValue(1)
-@description('Optional. Token capacity for the reasoning model.')
-param reasoningModelCapacity int = 50
 
 @minLength(1)
 @description('Optional. Embedding model deployment name (used by Foundry IQ and the LangGraph indexer).')
@@ -180,7 +166,12 @@ param existingFoundryProjectResourceId string = ''
 param enableTelemetry bool = true
 
 @description('Optional. Deploy Log Analytics + Application Insights and wire diagnostic settings on every applicable resource.')
-param enableMonitoring bool = false
+param enableMonitoring bool = true
+
+@minValue(30)
+@maxValue(730)
+@description('Optional. Days the Log Analytics workspace keeps logs available to query. Sets the workspace default, which every table without its own retention follows -- Application Insights telemetry, container console logs and resource diagnostic logs alike. Applies only to a workspace this template creates. Retention beyond the included period (31 days, or 90 for Application Insights tables) is billed per GB.')
+param logAnalyticsRetentionInDays int = 365
 
 @description('Optional. Higher SKUs and autoscaling on App Service Plan, Container Apps, Search, and PostgreSQL.')
 param enableScalability bool = false
@@ -189,7 +180,7 @@ param enableScalability bool = false
 param enableRedundancy bool = false
 
 @description('Optional. Deploy a VNet, private endpoints, and disable public network access on data-plane resources. Wires the regional VNet (`modules/virtualNetwork.bicep`), private DNS zones, private endpoints for every data-plane resource, regional VNet integration for compute, and Bastion. Setting this to true is the WAF-aligned topology and requires no follow-up tasks; flipping it back to false re-enables public endpoints with default firewall rules.')
-param enablePrivateNetworking bool = false
+param enablePrivateNetworking bool = true
 
 // ============================================================================
 // Parameters — AVM-specific (ignored when deploymentFlavor = 'bicep')
@@ -223,11 +214,78 @@ param createdBy string = contains(deployer(), 'userPrincipalName')
 param deployingUserPrincipalType string = 'User'
 
 // ============================================================================
+// Parameters — Microsoft 365 Copilot agent
+// ============================================================================
+
+@description('Optional. Deploy the Microsoft 365 Copilot custom engine agent (Azure Bot + agent Container App) that fronts the CWYD backend. Off by default.')
+param enableM365Agent bool = false
+
+@description('Optional. Display name of the Azure Bot when enableM365Agent is true.')
+param m365AgentDisplayName string = 'Chat With Your Data'
+
+// ============================================================================
+// Parameters — Authentication
+// ============================================================================
+
+@description('Optional. Enable Microsoft Entra ID sign-in (Container Apps built-in auth) on the frontend Container App, configured automatically by the postprovision hook. On by default; set to false to skip (for example, when the tenant restricts app registration creation).')
+param enableEasyAuth bool = true
+
+// ============================================================================
+// Parameters — Application Gateway WAF edge
+// ============================================================================
+
+@description('Optional. Deploy Application Gateway WAF v2 in front of the app and make the Container Apps environment internal, so the gateway is the only way in from the internet. Applies to the avm and avm-waf flavors with private networking; ignored otherwise. Off by default. See docs/app_gateway_waf.md.')
+param enableAppGateway bool = false
+
+@allowed([
+  'Prevention'
+  'Detection'
+])
+@description('Optional. Application Gateway WAF mode: Prevention blocks matching requests, Detection only logs them.')
+param appGatewayWafMode string = 'Prevention'
+
+@description('Optional. Your own host name for the gateway (for example chat.contoso.com), with a DNS CNAME to AZURE_APP_GATEWAY_FQDN and your own certificate. Empty uses <appGatewayDnsLabel>.<location>.cloudapp.azure.com.')
+param appGatewayHostName string = ''
+
+@description('Optional. DNS label of the gateway public IP, saved by the preprovision hook. Empty uses the solution suffix.')
+param appGatewayDnsLabel string = ''
+
+@secure()
+@description('Optional. Base64-encoded PFX served by the gateway HTTPS listener, maintained by the preprovision hook (self-signed unless you supply your own).')
+param appGatewayCertificateData string = ''
+
+@secure()
+@description('Optional. Password of appGatewayCertificateData, maintained by the preprovision hook.')
+param appGatewayCertificatePassword string = ''
+
+@description('Optional. Comma-separated ISO 3166-1 alpha-2 country codes allowed through the gateway (for example MY). Empty allows every country.')
+param appGatewayAllowedCountryCodes string = ''
+
+@description('Optional. Attach Azure DDoS IP Protection to the gateway public IP (billed per protected IP).')
+param enableAppGatewayDdosProtection bool = false
+
+@minValue(0)
+@maxValue(10)
+@description('Optional. Minimum Application Gateway instances. The default, 1, keeps one instance warm so a traffic spike doesn\'t wait the 3-5 minutes autoscaling takes to add one; each reserved instance is billed as 10 capacity units even when idle. 0 bills only the capacity units the gateway consumes. The autoscale maximum is 10 with enableScalability, otherwise 3 or this value if higher.')
+param appGatewayMinCapacity int = 1
+
+// ============================================================================
 // Derived Variables
 // ============================================================================
 
 var isAvm = deploymentFlavor == 'avm' || deploymentFlavor == 'avm-waf'
 var isBicep = deploymentFlavor == 'bicep'
+
+// The gateway needs the avm VNet. Its public host is derived from the inputs
+// rather than the gateway's outputs, so the gateway (which routes to the
+// agent) and the agent (whose bot calls the gateway) don't depend on each other.
+var deployAppGateway = enableAppGateway && isAvm && enablePrivateNetworking
+var appGatewayLabel = toLower(!empty(appGatewayDnsLabel) ? appGatewayDnsLabel : (isAvm ? avmDeployment!.outputs.AZURE_SOLUTION_SUFFIX : ''))
+var appGatewayHost = !empty(appGatewayHostName) ? toLower(appGatewayHostName) : '${appGatewayLabel}.${location}.cloudapp.azure.com'
+var appGatewayUrl = 'https://${appGatewayHost}'
+var appGatewayAllowedCountries = filter(map(split(appGatewayAllowedCountryCodes, ','), code => toUpper(trim(code))), code => !empty(code))
+var frontendAppUrl = isAvm ? avmDeployment!.outputs.AZURE_FRONTEND_URL : bicepDeployment!.outputs.AZURE_FRONTEND_URL
+var publicFrontendUrl = deployAppGateway ? appGatewayUrl : frontendAppUrl
 
 // ============================================================================
 // Module: AVM Deployment (non-WAF and WAF)
@@ -245,14 +303,11 @@ module avmDeployment './avm/main.bicep' = if (isAvm) {
     azureAiServiceLocation: azureAiServiceLocation
     databaseType: databaseType
     ingestionTrigger: ingestionTrigger
+    webSearchAllowedDomains: webSearchAllowedDomains
     gptModelName: gptModelName
     gptModelVersion: gptModelVersion
     gptModelDeploymentType: gptModelDeploymentType
     gptModelCapacity: gptModelCapacity
-    reasoningModelName: reasoningModelName
-    reasoningModelVersion: reasoningModelVersion
-    reasoningModelDeploymentType: reasoningModelDeploymentType
-    reasoningModelCapacity: reasoningModelCapacity
     embeddingModelName: embeddingModelName
     embeddingModelVersion: embeddingModelVersion
     embeddingModelDeploymentType: embeddingModelDeploymentType
@@ -265,6 +320,7 @@ module avmDeployment './avm/main.bicep' = if (isAvm) {
     searchKnowledgeBaseApiVersion: searchKnowledgeBaseApiVersion
     enableTelemetry: enableTelemetry
     enableMonitoring: enableMonitoring
+    logAnalyticsRetentionInDays: logAnalyticsRetentionInDays
     enableScalability: enableScalability
     enableRedundancy: enableRedundancy
     enablePrivateNetworking: enablePrivateNetworking
@@ -276,6 +332,8 @@ module avmDeployment './avm/main.bicep' = if (isAvm) {
     tags: tags
     createdBy: createdBy
     deployingUserPrincipalType: deployingUserPrincipalType
+    enableEasyAuth: enableEasyAuth
+    enableAppGateway: deployAppGateway
   }
 }
 
@@ -293,14 +351,11 @@ module bicepDeployment './bicep/main.bicep' = if (isBicep) {
     azureAiServiceLocation: azureAiServiceLocation
     databaseType: databaseType
     ingestionTrigger: ingestionTrigger
+    webSearchAllowedDomains: webSearchAllowedDomains
     gptModelName: gptModelName
     gptModelVersion: gptModelVersion
     gptModelDeploymentType: gptModelDeploymentType
     gptModelCapacity: gptModelCapacity
-    reasoningModelName: reasoningModelName
-    reasoningModelVersion: reasoningModelVersion
-    reasoningModelDeploymentType: reasoningModelDeploymentType
-    reasoningModelCapacity: reasoningModelCapacity
     embeddingModelName: embeddingModelName
     embeddingModelVersion: embeddingModelVersion
     embeddingModelDeploymentType: embeddingModelDeploymentType
@@ -312,11 +367,60 @@ module bicepDeployment './bicep/main.bicep' = if (isBicep) {
     searchIndexName: searchIndexName
     searchKnowledgeBaseApiVersion: searchKnowledgeBaseApiVersion
     enableMonitoring: enableMonitoring
+    logAnalyticsRetentionInDays: logAnalyticsRetentionInDays
     existingLogAnalyticsWorkspaceId: existingLogAnalyticsWorkspaceId
     existingFoundryProjectResourceId: existingFoundryProjectResourceId
     tags: tags
     createdBy: createdBy
     deployingUserPrincipalType: deployingUserPrincipalType
+    enableEasyAuth: enableEasyAuth
+  }
+}
+
+// ============================================================================
+// Module: Microsoft 365 Copilot custom engine agent (optional, both flavors)
+// ============================================================================
+
+module m365Agent './modules/m365-agent.bicep' = if (enableM365Agent) {
+  name: take('module.m365-agent.${solutionName}', 64)
+  params: {
+    solutionSuffix: isAvm ? avmDeployment!.outputs.AZURE_SOLUTION_SUFFIX : bicepDeployment!.outputs.AZURE_SOLUTION_SUFFIX
+    location: location
+    tags: tags
+    containerAppsEnvironmentId: isAvm ? avmDeployment!.outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_ID : bicepDeployment!.outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_ID
+    registryLoginServer: isAvm ? avmDeployment!.outputs.AZURE_CONTAINER_REGISTRY_ENDPOINT : bicepDeployment!.outputs.AZURE_CONTAINER_REGISTRY_ENDPOINT
+    registryIdentityResourceId: isAvm ? avmDeployment!.outputs.AZURE_UAMI_RESOURCE_ID : bicepDeployment!.outputs.AZURE_UAMI_RESOURCE_ID
+    backendUrl: isAvm ? avmDeployment!.outputs.AZURE_BACKEND_URL : bicepDeployment!.outputs.AZURE_BACKEND_URL
+    frontendUrl: publicFrontendUrl
+    messagingBaseUrl: deployAppGateway ? appGatewayUrl : ''
+    botDisplayName: m365AgentDisplayName
+  }
+}
+
+// ============================================================================
+// Module: Application Gateway WAF edge (optional, avm flavors with private
+// networking). Routes to the frontend and the M365 agent, never the backend.
+// ============================================================================
+
+module appGateway './modules/app-gateway.bicep' = if (deployAppGateway) {
+  name: take('module.app-gateway.${solutionName}', 64)
+  params: {
+    solutionSuffix: avmDeployment!.outputs.AZURE_SOLUTION_SUFFIX
+    location: location
+    tags: tags
+    subnetResourceId: avmDeployment!.outputs.AZURE_APP_GATEWAY_SUBNET_ID
+    dnsLabel: appGatewayLabel
+    frontendFqdn: avmDeployment!.outputs.AZURE_FRONTEND_FQDN
+    agentFqdn: enableM365Agent ? m365Agent!.outputs.fqdn : ''
+    certificateData: appGatewayCertificateData
+    certificatePassword: appGatewayCertificatePassword
+    wafMode: appGatewayWafMode
+    allowedCountryCodes: appGatewayAllowedCountries
+    enableDdosIpProtection: enableAppGatewayDdosProtection
+    zoneRedundant: enableRedundancy
+    minCapacity: appGatewayMinCapacity
+    enableScalability: enableScalability
+    logAnalyticsWorkspaceResourceId: avmDeployment!.outputs.AZURE_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID
   }
 }
 
@@ -367,7 +471,7 @@ output AZURE_OPENAI_ENDPOINT string = isAvm ? avmDeployment!.outputs.AZURE_OPENA
 @description('Foundry Project endpoint. Required by the Microsoft Agent Framework SDK.')
 output AZURE_AI_PROJECT_ENDPOINT string = isAvm ? avmDeployment!.outputs.AZURE_AI_PROJECT_ENDPOINT : bicepDeployment!.outputs.AZURE_AI_PROJECT_ENDPOINT
 
-@description('OpenAI-compatible API version pinned for the GPT + reasoning deployments.')
+@description('OpenAI-compatible API version pinned for the chat deployment.')
 output AZURE_OPENAI_API_VERSION string = azureOpenAiApiVersion
 
 @description('Azure AI Agents API version.')
@@ -375,9 +479,6 @@ output AZURE_AI_AGENT_API_VERSION string = isAvm ? avmDeployment!.outputs.AZURE_
 
 @description('Deployment name of the chat-completions GPT model.')
 output AZURE_OPENAI_GPT_DEPLOYMENT string = gptModelName
-
-@description('Deployment name of the o-series reasoning model.')
-output AZURE_OPENAI_REASONING_DEPLOYMENT string = isAvm ? avmDeployment!.outputs.AZURE_OPENAI_REASONING_DEPLOYMENT : bicepDeployment!.outputs.AZURE_OPENAI_REASONING_DEPLOYMENT
 
 @description('Deployment name of the embedding model.')
 output AZURE_OPENAI_EMBEDDING_DEPLOYMENT string = isAvm ? avmDeployment!.outputs.AZURE_OPENAI_EMBEDDING_DEPLOYMENT : bicepDeployment!.outputs.AZURE_OPENAI_EMBEDDING_DEPLOYMENT
@@ -459,10 +560,52 @@ output AZURE_INGESTION_TRIGGER string = isAvm ? avmDeployment!.outputs.AZURE_ING
 @description('Public URL of the backend Container App.')
 output AZURE_BACKEND_URL string = isAvm ? avmDeployment!.outputs.AZURE_BACKEND_URL : bicepDeployment!.outputs.AZURE_BACKEND_URL
 
-@description('Public URL of the frontend Container App.')
-output AZURE_FRONTEND_URL string = isAvm ? avmDeployment!.outputs.AZURE_FRONTEND_URL : bicepDeployment!.outputs.AZURE_FRONTEND_URL
+@description('URL users open the web app on, and the base of the Entra ID sign-in redirect: the Application Gateway URL when it is deployed, otherwise the frontend Container App URL.')
+output AZURE_FRONTEND_URL string = publicFrontendUrl
 
-@description('Public URL of the Function App.')
+@description('URL of the frontend Container App itself; reachable only inside the virtual network when the Application Gateway is deployed.')
+output AZURE_FRONTEND_APP_URL string = frontendAppUrl
+
+@description('Name of the backend Container App.')
+output AZURE_BACKEND_APP_NAME string = isAvm ? avmDeployment!.outputs.AZURE_BACKEND_APP_NAME : bicepDeployment!.outputs.AZURE_BACKEND_APP_NAME
+
+@description('Name of the frontend Container App; consumed by the postprovision Easy Auth hook.')
+output AZURE_FRONTEND_APP_NAME string = isAvm ? avmDeployment!.outputs.AZURE_FRONTEND_APP_NAME : bicepDeployment!.outputs.AZURE_FRONTEND_APP_NAME
+
+// --- Authentication ---
+
+@description('Whether the postprovision hook should configure Microsoft Entra ID sign-in on the frontend Container App.')
+output AZURE_ENABLE_EASY_AUTH bool = enableEasyAuth
+
+// --- Application Gateway WAF edge (empty when it is not deployed) ---
+
+@description('Whether the Application Gateway WAF edge is deployed (the Container Apps environment is then internal); consumed by the postprovision Easy Auth hook.')
+output AZURE_APP_GATEWAY_ENABLED bool = deployAppGateway
+
+@description('Application Gateway resource name.')
+output AZURE_APP_GATEWAY_NAME string = deployAppGateway ? appGateway!.outputs.name : ''
+
+@description('Public host name of the web app behind the gateway.')
+output AZURE_APP_GATEWAY_HOSTNAME string = deployAppGateway ? appGatewayHost : ''
+
+@description('Azure-provided FQDN of the gateway public IP; the CNAME target for your own host name.')
+output AZURE_APP_GATEWAY_FQDN string = deployAppGateway ? appGateway!.outputs.fqdn : ''
+
+@description('Public IP address of the gateway.')
+output AZURE_APP_GATEWAY_PUBLIC_IP string = deployAppGateway ? appGateway!.outputs.publicIpAddress : ''
+
+// --- Microsoft 365 Copilot agent (empty when enableM365Agent is false) ---
+
+@description('Microsoft App ID of the Azure Bot; consumed by scripts/package_m365_agent.ps1.')
+output AZURE_M365_AGENT_BOT_APP_ID string = enableM365Agent ? m365Agent!.outputs.botAppId : ''
+
+@description('Azure Bot resource name.')
+output AZURE_M365_AGENT_BOT_NAME string = enableM365Agent ? m365Agent!.outputs.botName : ''
+
+@description('Messaging endpoint registered on the Azure Bot.')
+output AZURE_M365_AGENT_MESSAGING_ENDPOINT string = enableM365Agent ? m365Agent!.outputs.messagingEndpoint : ''
+
+@description('Internal URL of the Function App; reachable only from apps in the same Container Apps environment.')
 output AZURE_FUNCTION_APP_URL string = isAvm ? avmDeployment!.outputs.AZURE_FUNCTION_APP_URL : bicepDeployment!.outputs.AZURE_FUNCTION_APP_URL
 
 @description('Function App resource name.')

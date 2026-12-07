@@ -1,0 +1,111 @@
+/*
+ * "Today at the office" card floating in the corner of the office stage;
+ * its pulse uses the persona's office accent custom property.
+ */
+
+.card {
+  position: absolute;
+  left: 14px;
+  top: 12px;
+  z-index: 2;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--colorNeutralBackground1) 92%, transparent);
+  border: 1px solid var(--colorNeutralStroke2);
+  box-shadow: var(--shadow8);
+  color: var(--colorNeutralForeground1);
+  font-size: 12px;
+}
+
+.flash {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  animation: flash 0.9s ease-out;
+}
+
+.title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tallies,
+.badges {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tallies {
+  gap: 12px;
+  color: var(--colorNeutralForeground3);
+}
+
+.tallies li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tallies b {
+  color: var(--colorNeutralForeground1);
+}
+
+.badges {
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 15px;
+}
+
+.badge {
+  cursor: help;
+}
+
+.badge[data-earned="false"] {
+  filter: grayscale(1);
+  opacity: 0.3;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* A short stage (the stacked layout on narrow screens) keeps one compact row. */
+@container (max-height: 420px) {
+  .card {
+    left: 8px;
+    top: 8px;
+    padding: 4px 8px;
+  }
+
+  .title,
+  .badges {
+    display: none;
+  }
+}
+
+@keyframes flash {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--office-accent) 80%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 16px color-mix(in srgb, var(--office-accent) 0%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flash {
+    animation: none;
+  }
+}

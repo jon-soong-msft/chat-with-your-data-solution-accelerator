@@ -3,16 +3,20 @@
  * `speech.ts` + `streamChat.ts` pattern -- one typed fetch wrapper
  * per endpoint, no OpenAPI generator wired in v2 yet.
  *
- * Backend surface (RBAC-gated on the "admin" role claim via Easy
- * Auth in production; falls back to "local-dev" when env=local).
+ * Backend surface: in deployed (production) environments every route
+ * requires the Entra `Admin` app role, read from the Easy Auth principal
+ * -- 401 when the caller is not signed in, 403 without the role. Local
+ * runs skip the check.
  */
 import type {
+  AdminActivityResponse,
   AdminConfig,
   AdminConfigPatch,
   AdminStatus,
   AssistantTypePresets,
   DeleteDocumentResponse,
   EffectiveAdminConfig,
+  IngestionStatusResponse,
   IngestUrlRequest,
   IngestUrlResponse,
   ListDocumentsResponse,
@@ -20,6 +24,7 @@ import type {
   RuntimeConfig,
   UploadResponse,
 } from "@/models/admin";
+import { AdminAccess } from "@/models/admin";
 import { userIdHeaders } from "@/api/auth";
 import { getBackendUrl, loadRuntimeConfig } from "@/api/runtimeConfig";
 
@@ -29,16 +34,16 @@ const ADMIN_CONFIG_EFFECTIVE_URL = "/api/admin/config/effective";
 const ADMIN_DOCUMENTS_URL = "/api/admin/documents";
 const ADMIN_DOCUMENTS_INGEST_URL = "/api/admin/documents/url";
 const ADMIN_DOCUMENTS_REPROCESS_URL = "/api/admin/documents/reprocess";
+const ADMIN_DOCUMENTS_STATUS_URL = "/api/admin/documents/status";
+const ADMIN_ACTIVITY_URL = "/api/admin/activity";
 
 /**
- * Absolute base for the backend API. Delegates to the runtime
- * `getBackendUrl()` seam, which prefers the `/config` `backendUrl`
- * (resolved at boot) and falls back to build-time `VITE_BACKEND_URL`
- * (empty when unset) so one bundle serves both the local Vite proxy
- * (relative `/api/...`) and the deployed split-host topology, where the
- * frontend (App Service) and backend (Container App) are different
- * origins and an admin call must cross to the backend instead of hitting
- * the SPA catch-all. Mirrors the `backendUrl()` seam in
+ * Base for the backend API. Delegates to the runtime `getBackendUrl()`
+ * seam, which resolves to an empty string in every deployed topology
+ * (the frontend's own `/api/*` reverse proxy handles the backend hop
+ * server-side -- see `proxy_backend` in `frontend_app.py`) and falls back
+ * to build-time `VITE_BACKEND_URL` only for the Vite dev server, where
+ * `/config` doesn't exist. Mirrors the `backendUrl()` seam in
  * `conversationHistory.tsx` and the `apiUrl()` seam in `HistoryPanel.tsx`.
  */
 function backendUrl(): string {
@@ -110,9 +115,9 @@ async function parseErrorBody(
 /**
  * Fetch the sanitized backend status snapshot.
  *
- * @throws Error when the response status is not 2xx. Callers should
- * distinguish: 401 (missing/malformed Easy Auth in production), 403
- * (authenticated but not in the "admin" role), 5xx (backend down).
+ * @throws AdminApiError when the response status is not 2xx. Its
+ * `status` distinguishes 401 (not signed in), 403 (signed in without
+ * the Admin role), and 5xx (backend down).
  */
 export async function getAdminStatus(): Promise<AdminStatus> {
   const response = await fetch(await apiUrl(ADMIN_STATUS_URL), {
@@ -120,12 +125,32 @@ export async function getAdminStatus(): Promise<AdminStatus> {
     headers: { Accept: "application/json", ...userIdHeaders() },
   });
   if (!response.ok) {
-    throw new Error(
-      `getAdminStatus: request failed with status ${response.status}`,
+    throw new AdminApiError(
+      "getAdminStatus",
+      response.status,
+      await parseErrorBody(response),
     );
   }
   const body = (await response.json()) as AdminStatus;
   return body;
+}
+
+/**
+ * Probe whether the current user may use the admin console, by calling
+ * `getAdminStatus()`: `Granted` on success, `Denied` on 401/403, and
+ * `Unavailable` on any other failure, so a backend outage is not
+ * reported to an admin as missing access.
+ */
+export async function probeAdminAccess(): Promise<AdminAccess> {
+  try {
+    await getAdminStatus();
+    return AdminAccess.Granted;
+  } catch (err) {
+    if (err instanceof AdminApiError && (err.status === 401 || err.status === 403)) {
+      return AdminAccess.Denied;
+    }
+    return AdminAccess.Unavailable;
+  }
 }
 
 /**
@@ -228,6 +253,29 @@ export async function listDocuments(): Promise<ListDocumentsResponse> {
     );
   }
   const body = (await response.json()) as ListDocumentsResponse;
+  return body;
+}
+
+/**
+ * List every document in the documents container with its current
+ * ingestion stage, newest activity first. Feeds the Ingest Data
+ * page's animated pipeline tracker, which polls this while any
+ * document is still moving through the pipeline.
+ *
+ * @throws Error on non-2xx (503 storage not configured, 401/403 RBAC,
+ * 5xx backend / storage down).
+ */
+export async function getIngestionStatus(): Promise<IngestionStatusResponse> {
+  const response = await fetch(await apiUrl(ADMIN_DOCUMENTS_STATUS_URL), {
+    method: "GET",
+    headers: { Accept: "application/json", ...userIdHeaders() },
+  });
+  if (!response.ok) {
+    throw new Error(
+      `getIngestionStatus: request failed with status ${response.status}`,
+    );
+  }
+  const body = (await response.json()) as IngestionStatusResponse;
   return body;
 }
 
@@ -391,4 +439,33 @@ const RESET_ALL_OVERRIDES: Required<AdminConfigPatch> = {
  */
 export async function resetAdminConfig(): Promise<RuntimeConfig> {
   return patchAdminConfig(RESET_ALL_OVERRIDES);
+}
+
+/**
+ * Fetch the admin activity log: recent admin actions from the admin
+ * audit log, newest first -- configuration changes plus document
+ * uploads, URL ingests, reprocess runs and deletions, each with who
+ * acted and when. `limit` caps the number of entries (the backend
+ * default when omitted; at most 500).
+ *
+ * @throws AdminApiError on non-2xx (401/403 RBAC, 422 out-of-range
+ * `limit`, 503 database unavailable).
+ */
+export async function listAdminActivity(
+  limit?: number,
+): Promise<AdminActivityResponse> {
+  const query =
+    limit === undefined ? "" : `?limit=${encodeURIComponent(String(limit))}`;
+  const response = await fetch(await apiUrl(`${ADMIN_ACTIVITY_URL}${query}`), {
+    method: "GET",
+    headers: { Accept: "application/json", ...userIdHeaders() },
+  });
+  if (!response.ok) {
+    throw new AdminApiError(
+      "listAdminActivity",
+      response.status,
+      await parseErrorBody(response),
+    );
+  }
+  return (await response.json()) as AdminActivityResponse;
 }

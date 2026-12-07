@@ -10,6 +10,7 @@ from backend.core.agents.presets import (
     DEFAULT_POST_ANSWERING_FILTER_MESSAGE,
     DEFAULT_POST_ANSWERING_PROMPT,
 )
+from backend.core.pipelines.chat import InputBlockCode
 from backend.core.providers.databases.base import BaseDatabaseClient
 from backend.core.providers.llm.base import BaseLLMProvider
 from backend.core.tools.post_prompt import PostPromptValidator
@@ -20,15 +21,19 @@ from backend.core.types import (
     OrchestratorChannel,
     OrchestratorEvent,
     RuntimeConfig,
+    UserAuditAction,
+    UserAuditEntry,
 )
 from backend.models.conversation import ConversationResponse
 from backend.services.sse import format_sse
 
 __all__ = [
+    "audit_blocked_input",
     "build_post_prompt_validator",
     "collect_response",
     "persist_turn",
     "persisting_sse_stream",
+    "record_user_audit",
 ]
 
 logger = logging.getLogger(__name__)
@@ -73,6 +78,65 @@ def build_post_prompt_validator(
         validation_prompt=prompt,
         filter_message=filter_message,
     )
+
+
+async def record_user_audit(db: BaseDatabaseClient, entry: UserAuditEntry) -> None:
+    """Append `entry` to the user audit log without failing the request.
+
+    The audited action (a deleted chat, a blocked message) has already
+    happened, so a failed audit write must neither break the user's
+    request nor undo the action. The failure is logged with the user
+    and action so the gap is visible in Application Insights.
+    """
+    try:
+        await db.write_user_audit(entry)
+    except Exception:  # noqa: BLE001 -- auditing must never fail the user's request
+        logger.exception(
+            "write_user_audit failed; the user action stands but its audit row is missing",
+            extra={
+                "operation": "write_user_audit",
+                "user_id": entry.user_id,
+                "action": entry.action,
+            },
+        )
+
+
+async def audit_blocked_input(
+    events: AsyncIterator[OrchestratorEvent],
+    *,
+    db: BaseDatabaseClient,
+    user_id: str,
+    user_name: str,
+    conversation_id: str | None,
+    question: str,
+) -> AsyncIterator[OrchestratorEvent]:
+    """Forward an orchestrator stream, recording messages a guard blocks.
+
+    When a safety guard blocks the user's message, the chat pipeline
+    emits an `error` event whose `metadata.code` is an
+    :class:`InputBlockCode`. That block is appended to the user audit
+    log -- who, which chat, the blocked `question`, and the guard's
+    metadata (code and flagged categories) -- before the event is
+    forwarded. Every event, that one included, is yielded unchanged, so
+    the buffered JSON and SSE response modes behave exactly as they do
+    without the wrapper.
+    """
+    async for event in events:
+        if event.channel == OrchestratorChannel.ERROR and event.metadata.get(
+            "code"
+        ) in {InputBlockCode.CONTENT_SAFETY, InputBlockCode.RAI_BLOCKED}:
+            await record_user_audit(
+                db,
+                UserAuditEntry(
+                    user_id=user_id,
+                    user_name=user_name,
+                    action=UserAuditAction.BLOCKED_INPUT,
+                    conversation_id=conversation_id,
+                    content=question,
+                    metadata=dict(event.metadata),
+                ),
+            )
+        yield event
 
 
 async def collect_response(

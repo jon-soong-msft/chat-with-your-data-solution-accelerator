@@ -180,6 +180,51 @@ param subnets subnetType[] = [
 @description('Tags to apply to the resources.')
 param tags object = {}
 
+@description('Optional. Add the dedicated Application Gateway subnet (appgateway, 10.0.6.0/24) and its NSG.')
+param includeAppGatewaySubnet bool = false
+
+// Application Gateway v2 needs GatewayManager on 65200-65535 for its control
+// plane; AzureLoadBalancer probes are allowed by the default NSG rules. Unlike
+// the other subnets there is no deny-hop-outbound rule: v2 gateways refuse any
+// NSG that denies outbound traffic to the internet, even on ports 22 and 3389.
+var appGatewaySubnet = {
+  name: 'appgateway'
+  addressPrefixes: ['10.0.6.0/24']
+  networkSecurityGroup: {
+    name: 'nsg-appgateway'
+    securityRules: [
+      {
+        name: 'allow-gateway-manager-inbound'
+        properties: {
+          access: 'Allow'
+          direction: 'Inbound'
+          priority: 100
+          protocol: '*'
+          sourceAddressPrefix: 'GatewayManager'
+          sourcePortRange: '*'
+          destinationAddressPrefix: '*'
+          destinationPortRange: '65200-65535'
+        }
+      }
+      {
+        name: 'allow-web-inbound'
+        properties: {
+          access: 'Allow'
+          direction: 'Inbound'
+          priority: 110
+          protocol: 'Tcp'
+          sourceAddressPrefix: 'Internet'
+          sourcePortRange: '*'
+          destinationAddressPrefix: '*'
+          destinationPortRanges: ['80', '443']
+        }
+      }
+    ]
+  }
+}
+
+var allSubnets = concat(subnets, includeAppGatewaySubnet ? [appGatewaySubnet] : [])
+
 @description('Resource ID of the Log Analytics Workspace for diagnostics.')
 param logAnalyticsWorkspaceId string
 
@@ -194,7 +239,7 @@ param resourceSuffix string
 // ============================================================================
 @batchSize(1)
 module nsgs 'br/public:avm/res/network/network-security-group:0.5.3' = [
-  for (subnet, i) in subnets: if (!empty(subnet.?networkSecurityGroup)) {
+  for (subnet, i) in allSubnets: if (!empty(subnet.?networkSecurityGroup)) {
     name: take('avm.res.network.nsg.${subnet.?networkSecurityGroup.name}.${resourceSuffix}', 64)
     params: {
       name: '${subnet.?networkSecurityGroup.name}-${resourceSuffix}'
@@ -216,7 +261,7 @@ module virtualNetwork 'br/public:avm/res/network/virtual-network:0.8.0' = {
     location: location
     addressPrefixes: addressPrefixes
     subnets: [
-      for (subnet, i) in subnets: {
+      for (subnet, i) in allSubnets: {
         name: subnet.name
         addressPrefixes: subnet.?addressPrefixes
         networkSecurityGroupResourceId: !empty(subnet.?networkSecurityGroup) ? nsgs[i]!.outputs.resourceId : null
@@ -255,7 +300,7 @@ output name string = virtualNetwork.outputs.name
 output resourceId string = virtualNetwork.outputs.resourceId
 
 output subnets subnetOutputType[] = [
-  for (subnet, i) in subnets: {
+  for (subnet, i) in allSubnets: {
     name: subnet.name
     resourceId: virtualNetwork.outputs.subnetResourceIds[i]
     nsgName: !empty(subnet.?networkSecurityGroup) ? subnet.?networkSecurityGroup.name : null
@@ -278,6 +323,9 @@ output administrationSubnetResourceId string = contains(map(subnets, subnet => s
   : ''
 output bastionSubnetResourceId string = contains(map(subnets, subnet => subnet.name), 'AzureBastionSubnet')
   ? virtualNetwork.outputs.subnetResourceIds[indexOf(map(subnets, subnet => subnet.name), 'AzureBastionSubnet')]
+  : ''
+output appGatewaySubnetResourceId string = includeAppGatewaySubnet
+  ? virtualNetwork.outputs.subnetResourceIds[length(subnets)]
   : ''
 
 // ============================================================================

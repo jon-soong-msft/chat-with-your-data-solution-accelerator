@@ -19,7 +19,8 @@ Routes
 * ``POST   /api/history/conversations`` -- create
 * ``GET    /api/history/conversations/{id}`` -- conversation + messages
 * ``PATCH  /api/history/conversations/{id}`` -- rename
-* ``DELETE /api/history/conversations/{id}`` -- delete (idempotent)
+* ``DELETE /api/history/conversations/{id}`` -- delete (idempotent);
+  a deletion is recorded in the user audit log
 * ``POST   /api/history/conversations/{id}/messages`` -- append
 * ``POST   /api/history/messages/{id}/feedback`` -- set feedback
 
@@ -33,12 +34,20 @@ from typing import Annotated, cast
 
 from fastapi import APIRouter, HTTPException, Path, status
 
-from backend.core.types import ChatMessage, ChatRole, Conversation, MessageRecord
+from backend.core.types import (
+    ChatMessage,
+    ChatRole,
+    Conversation,
+    MessageRecord,
+    UserAuditAction,
+    UserAuditEntry,
+)
 from backend.dependencies import (
     ContentSafetyGuardDep,
     DatabaseClientDep,
     SettingsDep,
     UserIdDep,
+    UserNameDep,
 )
 from backend.models.errors import ErrorResponse
 from backend.models.history import (
@@ -49,6 +58,7 @@ from backend.models.history import (
     RenameConversationRequest,
     SetFeedbackRequest,
 )
+from backend.services.conversation import record_user_audit
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/history", tags=["history"])
@@ -188,7 +198,8 @@ async def rename_conversation(
     description=(
         "Delete a conversation and its messages for the signed-in user. "
         "Idempotent: always responds 204 whether or not the conversation "
-        "existed."
+        "existed. Deleting an existing conversation records who deleted "
+        "it, when, and its title in the user audit log."
     ),
 )
 async def delete_conversation(
@@ -197,10 +208,34 @@ async def delete_conversation(
     ],
     db: DatabaseClientDep,
     user_id: UserIdDep,
+    user_name: UserNameDep,
 ) -> None:
-    # Idempotent at the client layer (cosmos: silent on 404; postgres:
-    # DELETE 0 returns silently). Always 204.
+    # Read the chat first so its audit row can say what was deleted. The
+    # delete itself stays idempotent at the client layer (cosmos: silent
+    # on 404; postgres: DELETE 0 returns silently), so this always
+    # answers 204; only a chat that actually existed is audited.
+    conversation = await db.get_conversation(conversation_id, user_id)
+    message_count = (
+        len(await db.list_messages(conversation_id, user_id))
+        if conversation is not None
+        else 0
+    )
     await db.delete_conversation(conversation_id, user_id)
+    if conversation is not None:
+        await record_user_audit(
+            db,
+            UserAuditEntry(
+                user_id=user_id,
+                user_name=user_name,
+                action=UserAuditAction.DELETE_CONVERSATION,
+                conversation_id=conversation_id,
+                content=conversation.title,
+                metadata={
+                    "created_at": conversation.created_at,
+                    "message_count": message_count,
+                },
+            ),
+        )
 
 
 @router.post(

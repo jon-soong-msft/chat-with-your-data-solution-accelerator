@@ -44,10 +44,12 @@ from backend.core.providers.databases.base import BaseDatabaseClient
 from backend.core.settings import AppSettings
 from backend.core.types import (
     AdminAuditEntry,
+    AdminAuditRecord,
     ChatMessage,
     Conversation,
     MessageRecord,
     RuntimeConfig,
+    UserAuditEntry,
 )
 
 _AGENTS_BASE_LOGGER_NAME = "backend.core.providers.agents.base"
@@ -166,6 +168,12 @@ class _StubDB(BaseDatabaseClient):
     async def write_admin_audit(self, entry: AdminAuditEntry) -> None:
         return None
 
+    async def list_admin_audit(self, limit: int) -> Sequence[AdminAuditRecord]:
+        return []
+
+    async def write_user_audit(self, entry: UserAuditEntry) -> None:
+        return None
+
 
 def _definition(name: str = "cwyd") -> AgentDefinition:
     return AgentDefinition(
@@ -176,7 +184,7 @@ def _definition(name: str = "cwyd") -> AgentDefinition:
     )
 
 
-def _make_settings(deployment: str = "gpt-5.1-mini") -> MagicMock:
+def _make_settings(deployment: str = "gpt-5.6-luna") -> MagicMock:
     settings = MagicMock(spec=AppSettings)
     settings.openai = MagicMock()
     settings.openai.gpt_deployment = deployment
@@ -275,7 +283,7 @@ async def test_cold_start_creates_persists_and_caches() -> None:
     `upsert_agent_id`, and cache for next time."""
     client = _make_client()
     provider = _StubAgentsProvider(
-        _make_settings(deployment="gpt-5.1-mini"),
+        _make_settings(deployment="gpt-5.6-luna"),
         MagicMock(),
         client=client,
     )
@@ -287,7 +295,7 @@ async def test_cold_start_creates_persists_and_caches() -> None:
     assert create_kwargs["agent_name"] == "cwyd"
     assert create_kwargs["description"] == "d"
     prompt_definition = create_kwargs["definition"]
-    assert prompt_definition.model == "gpt-5.1-mini"
+    assert prompt_definition.model == "gpt-5.6-luna"
     assert prompt_definition.instructions == "i"
     # Both built-in agents declare no definition tools, so the strict
     # key->Tool converter yields None and the SDK field is omitted.
@@ -499,7 +507,7 @@ async def test_create_agent_azure_error_logs_and_reraises(
         side_effect=ClientAuthenticationError("bad token")
     )
     provider = _StubAgentsProvider(
-        _make_settings(deployment="gpt-5.1-mini"),
+        _make_settings(deployment="gpt-5.6-luna"),
         MagicMock(),
         client=client,
     )
@@ -512,7 +520,7 @@ async def test_create_agent_azure_error_logs_and_reraises(
     record = _find_record(caplog, "create_version")
     assert record.provider == "agents"  # type: ignore[attr-defined]
     assert record.agent_name == "cwyd"  # type: ignore[attr-defined]
-    assert record.deployment == "gpt-5.1-mini"  # type: ignore[attr-defined]
+    assert record.deployment == "gpt-5.6-luna"  # type: ignore[attr-defined]
     # No DB write, no cache write -- partial state is poison.
     assert db.upsert_calls == []
     assert "cwyd" not in provider._agent_cache

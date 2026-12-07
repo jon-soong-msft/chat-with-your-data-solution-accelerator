@@ -28,7 +28,7 @@ Thin composition over the ``functions/core/`` helpers:
 * :func:`functions.core.exception_mapping.log_queue_errors` -- owns
   the observability ladder.
 * :func:`functions.batch_push.handler.batch_push_handler` -- pure
-  orchestration (download -> parse -> embed -> push).
+  orchestration (download -> extract -> chunk -> embed -> push).
 
 Registry-first collaborator wiring (Hard Rule #4):
 
@@ -57,6 +57,7 @@ credential, or a real Search service.
 """
 
 import azure.functions as func
+from azure.core.credentials_async import AsyncTokenCredential
 from azure.storage.blob.aio import ContainerClient
 
 from backend.core.paths import parser_key_for_path
@@ -68,6 +69,7 @@ from functions.batch_push.handler import batch_push_handler
 from functions.batch_push.queue_reader import parse_push_message
 from functions.core.contracts import BatchPushQueueMessage
 from functions.core.exception_mapping import log_queue_errors
+from functions.core.ingestion_status import BlobStatusReporter
 from functions.core.parsers import registry as ingestion_parsers_registry
 from functions.core.search_resolution import resolve_search_provider
 from functions.core.storage_endpoints import resolve_storage_endpoints
@@ -86,7 +88,7 @@ def _parser_key_for_filename(filename: str) -> str:
 
 
 async def _execute(
-    message: BatchPushQueueMessage, settings: AppSettings
+    message: BatchPushQueueMessage, settings: AppSettings, attempt: int = 1
 ) -> list[SearchDocument]:
     """Resolve all collaborators and dispatch to ``batch_push_handler``.
 
@@ -95,44 +97,73 @@ async def _execute(
     Foundry IQ + a real Search service. Returns the documents pushed
     to Search (in chunk order) so callers can assert on the wire
     shape end-to-end.
+
+    Progress is stamped onto the source blob through a
+    :class:`BlobStatusReporter`. Any exception raised after the blob
+    container is open -- collaborator setup included -- is stamped as
+    ``failed`` (with the stage it broke in and the queue ``attempt``)
+    before it propagates to the runtime's retry / poison policy.
     """
     blob_endpoint, _queue_endpoint = resolve_storage_endpoints(settings.storage)
     cred_provider = credentials_registry.registry.get(
         credentials_registry.select_default(settings.identity.uami_client_id)
     )(settings=settings)
+    async with await cred_provider.get_credential() as credential:
+        async with ContainerClient(
+            account_url=blob_endpoint,
+            container_name=message.container_name,
+            credential=credential,
+        ) as container_client:
+            reporter = BlobStatusReporter(
+                container_client.get_blob_client(message.filename),
+                ingestion_job_id=message.ingestion_job_id,
+                attempt=attempt,
+            )
+            try:
+                return await _run_pipeline(
+                    message, settings, credential, container_client, reporter
+                )
+            except Exception as exc:
+                await reporter.fail(exc)
+                raise
+
+
+async def _run_pipeline(
+    message: BatchPushQueueMessage,
+    settings: AppSettings,
+    credential: AsyncTokenCredential,
+    container_client: ContainerClient,
+    reporter: BlobStatusReporter,
+) -> list[SearchDocument]:
+    """Build the parser / embedder / search collaborators and run the handler."""
     parser_cls = ingestion_parsers_registry.registry.get(
         _parser_key_for_filename(message.filename)
     )
-    async with await cred_provider.get_credential() as credential:
-        parser = parser_cls(settings=settings, credential=credential)
-        embedder_cls = embedders_registry.registry.get("azure_openai")
-        embedder = embedder_cls(settings=settings, credential=credential)
+    parser = parser_cls(settings=settings, credential=credential)
+    embedder_cls = embedders_registry.registry.get("azure_openai")
+    embedder = embedder_cls(settings=settings, credential=credential)
+    try:
+        # Registry-first search provider (+ pgvector pool on the
+        # pgvector path); the helper runs ensure_schema and hands
+        # back teardown ownership for the provider and pool.
+        resolved = await resolve_search_provider(
+            settings=settings, credential=credential
+        )
         try:
-            # Registry-first search provider (+ pgvector pool on the
-            # pgvector path); the helper runs ensure_schema and hands
-            # back teardown ownership for the provider and pool.
-            resolved = await resolve_search_provider(
-                settings=settings, credential=credential
+            return await batch_push_handler(
+                message=message,
+                container_client=container_client,
+                parser=parser,
+                embedder=embedder,
+                search_provider=resolved.provider,
+                reporter=reporter,
             )
-            try:
-                async with ContainerClient(
-                    account_url=blob_endpoint,
-                    container_name=message.container_name,
-                    credential=credential,
-                ) as container_client:
-                    return await batch_push_handler(
-                        message=message,
-                        container_client=container_client,
-                        parser=parser,
-                        embedder=embedder,
-                        search_provider=resolved.provider,
-                    )
-            finally:
-                await resolved.provider.aclose()
-                if resolved.pool_helper is not None:
-                    await resolved.pool_helper.aclose()
         finally:
-            await embedder.aclose()
+            await resolved.provider.aclose()
+            if resolved.pool_helper is not None:
+                await resolved.pool_helper.aclose()
+    finally:
+        await embedder.aclose()
 
 
 @bp.queue_trigger(
@@ -146,9 +177,10 @@ async def batch_push(msg: func.QueueMessage) -> None:
 
     Parses the envelope, then dispatches to :func:`_execute` which
     resolves collaborators via the registries and runs
-    :func:`batch_push_handler`. Failures bubble to
-    :func:`log_queue_errors` which logs and re-raises so the Functions
-    runtime engages retry -> poison.
+    :func:`batch_push_handler`. ``msg.dequeue_count`` is forwarded as
+    the attempt number so a failure stamp can say whether a retry is
+    still coming. Failures bubble to :func:`log_queue_errors` which
+    logs and re-raises so the Functions runtime engages retry -> poison.
     """
     message = parse_push_message(msg)
-    await _execute(message, get_settings())
+    await _execute(message, get_settings(), attempt=msg.dequeue_count or 1)

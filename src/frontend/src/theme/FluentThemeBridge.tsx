@@ -4,8 +4,8 @@
  * `data-theme` on `<html>`) into Fluent UI v9's `<FluentProvider>`.
  *
  * Mounted as a child of `<ThemeProvider>` so it can read the active
- * theme via `useTheme()` and feed Fluent the matching theme object
- * (`teamsLightTheme` / `teamsDarkTheme`).
+ * theme via `useTheme()` and feed Fluent the matching persona brand theme
+ * object (`brandLightTheme` / `brandDarkTheme` from `./brandTheme`).
  *
  * Keeping `themeContext` as the source of truth (not Fluent's own
  * scheme detection) means our toggle button + persistence keep
@@ -17,13 +17,9 @@
  * surfaces inherit the active design tokens; any component below the
  * bridge can call `useToastController(TOASTER_ID)` to dispatch.
  */
-import {
-  FluentProvider,
-  Toaster,
-  teamsDarkTheme,
-  teamsLightTheme,
-} from "@fluentui/react-components";
+import { FluentProvider, Toaster } from "@fluentui/react-components";
 import { type JSX, type ReactNode } from "react";
+import { brandDarkTheme, brandLightTheme } from "./brandTheme";
 import { Theme, useTheme } from "./themeContext";
 
 export const TOASTER_ID = "cwyd-toaster";
@@ -37,7 +33,7 @@ export function FluentThemeBridge({
   return (
     <FluentProvider
       className="appFluentRoot"
-      theme={theme === Theme.Dark ? teamsDarkTheme : teamsLightTheme}
+      theme={theme === Theme.Dark ? brandDarkTheme : brandLightTheme}
     >
       {children}
       <Toaster toasterId={TOASTER_ID} />

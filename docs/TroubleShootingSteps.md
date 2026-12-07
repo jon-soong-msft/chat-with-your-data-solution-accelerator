@@ -164,5 +164,5 @@ When you deploy Chat with Your Data with `azd up`, you may hit error codes that 
 ## Related documentation
 
 * [Quota check](QuotaCheck.md)
-* [Deploy with azd](LOCAL_DEPLOYMENT.md)
+* [Deploy with azd](DeploymentGuide.md)
 * [Customizing azd parameters](customizing_azd_parameters.md)

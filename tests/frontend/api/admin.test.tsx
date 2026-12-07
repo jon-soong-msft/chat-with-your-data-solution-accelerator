@@ -4,24 +4,31 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  AdminApiError,
   addDocumentUrl,
   deleteDocument,
   getAdminConfig,
   getAdminStatus,
   getAssistantTypePresets,
+  getIngestionStatus,
+  listAdminActivity,
   listDocuments,
   patchAdminConfig,
+  probeAdminAccess,
   reprocessAll,
   resetAdminConfig,
   uploadDocument,
 } from "@/api/admin";
 import { DEFAULT_USER_ID, setUserId } from "@/api/auth";
 import { loadRuntimeConfig, resetRuntimeConfig } from "@/api/runtimeConfig";
+import { AdminAccess } from "@/models/admin";
 import type {
+  AdminActivityResponse,
   AdminConfig,
   AdminStatus,
   DeleteDocumentResponse,
   IngestUrlResponse,
+  IngestionStatusResponse,
   ListDocumentsResponse,
   ReprocessResponse,
   RuntimeConfig,
@@ -58,6 +65,7 @@ const STATUS_FIXTURE: AdminStatus = {
   search_enabled: true,
   app_insights_enabled: false,
   cors_origins: ["http://localhost:5273"],
+  web_search_allowed_domains: ["example.org"],
   version: "2.0.0",
 };
 
@@ -230,6 +238,57 @@ describe("getAdminStatus", () => {
     );
 
     await expect(getAdminStatus()).rejects.toThrow(/status 503/);
+  });
+
+  it("throws an AdminApiError carrying the HTTP status", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: "The Admin role is required." }, { status: 403 }),
+    );
+
+    const error: unknown = await getAdminStatus().catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(AdminApiError);
+    expect((error as AdminApiError).status).toBe(403);
+  });
+});
+
+describe("probeAdminAccess", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("reports Granted when /api/admin/status succeeds", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(STATUS_FIXTURE));
+
+    await expect(probeAdminAccess()).resolves.toBe(AdminAccess.Granted);
+  });
+
+  it.each([401, 403])("reports Denied on %i", async (status) => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: "no" }, { status }));
+
+    await expect(probeAdminAccess()).resolves.toBe(AdminAccess.Denied);
+  });
+
+  it("reports Unavailable on a server error", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: "Backend not ready." }, { status: 503 }),
+    );
+
+    await expect(probeAdminAccess()).resolves.toBe(AdminAccess.Unavailable);
+  });
+
+  it("reports Unavailable when the request fails", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    await expect(probeAdminAccess()).resolves.toBe(AdminAccess.Unavailable);
   });
 });
 
@@ -521,6 +580,128 @@ describe("listDocuments", () => {
     );
 
     await expect(listDocuments()).rejects.toThrow(/status 503/);
+  });
+});
+
+describe("listAdminActivity", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  const ACTIVITY_FIXTURE: AdminActivityResponse = {
+    entries: [
+      {
+        id: "row-1",
+        created_at: "2026-11-16T09:30:00+00:00",
+        actor: "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        actor_name: "admin@contoso.example",
+        action: "delete_document",
+        target: "report.pdf",
+        changes: [],
+        metadata: { deleted: 3, blob_deleted: true },
+      },
+    ],
+    total: 1,
+  };
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("GETs /api/admin/activity with a JSON Accept header", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(ACTIVITY_FIXTURE));
+
+    const result = await listAdminActivity();
+
+    expect(result).toEqual(ACTIVITY_FIXTURE);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/admin/activity");
+    expect(init.method).toBe("GET");
+    expect((init.headers as Record<string, string>).Accept).toBe(
+      "application/json",
+    );
+  });
+
+  it("passes the limit as a query parameter", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ entries: [], total: 0 }));
+
+    await listAdminActivity(25);
+
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/admin/activity?limit=25");
+  });
+
+  it("throws an AdminApiError carrying the status on 403", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: "The Admin role is required." }, { status: 403 }),
+    );
+
+    const error: unknown = await listAdminActivity().catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(AdminApiError);
+    expect((error as AdminApiError).status).toBe(403);
+  });
+});
+
+describe("getIngestionStatus", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  const STATUS_FIXTURE: IngestionStatusResponse = {
+    documents: [
+      {
+        filename: "report.pdf",
+        size_bytes: 2048,
+        last_modified: "2026-01-01T00:00:00+00:00",
+        stage: "embedding",
+        ingestion_job_id: "job-1",
+        updated_at: "2026-01-01T00:01:00+00:00",
+        chunk_count: 8,
+        attempt: 1,
+        max_attempts: 5,
+        failed_stage: null,
+        error: null,
+      },
+    ],
+    total: 1,
+  };
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("GETs /api/admin/documents/status and returns the typed payload", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(STATUS_FIXTURE));
+
+    const result = await getIngestionStatus();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/admin/documents/status");
+    expect(init.method).toBe("GET");
+    expect((init.headers as Record<string, string>).Accept).toBe(
+      "application/json",
+    );
+    expect(result).toEqual(STATUS_FIXTURE);
+  });
+
+  it("throws on 503 (storage not configured)", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        { detail: "Documents container is not configured for this deployment." },
+        { status: 503 },
+      ),
+    );
+
+    await expect(getIngestionStatus()).rejects.toThrow(/status 503/);
   });
 });
 

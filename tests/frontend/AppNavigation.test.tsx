@@ -2,7 +2,9 @@
  * App-level navigation tests: the header's gated admin entry must
  * appear only on a successful `getAdminStatus()` probe, the App must
  * route into the admin layout when that entry is clicked, and admin
- * URLs must deep-link / redirect correctly. The header no longer
+ * URLs must deep-link / redirect correctly once the probe grants access
+ * -- a user without the Admin role who opens an admin URL gets an
+ * explanation instead of the admin pages. The header no longer
  * renders a primary admin nav -- admin is reached solely via the gated
  * entry. The app header renders only on the chat route -- admin routes
  * hide it so the AdminLayout chrome owns the admin frame.
@@ -19,6 +21,8 @@ import { App } from "@/App";
 
 interface FetchStubOptions {
   adminOk: boolean;
+  /** Status `/api/admin/status` answers with when `adminOk` is false. */
+  adminFailureStatus?: number;
 }
 
 const ADMIN_STATUS_FIXTURE = {
@@ -32,6 +36,7 @@ const ADMIN_STATUS_FIXTURE = {
   search_enabled: true,
   app_insights_enabled: false,
   cors_origins: [] as string[],
+  web_search_allowed_domains: [] as string[],
   version: "2.0.0",
 };
 
@@ -46,7 +51,7 @@ const ADMIN_CONFIG_FIXTURE = {
   cwyd_agent_instructions: "You are the Chat With Your Data assistant.",
 };
 
-function stubFetch({ adminOk }: FetchStubOptions): void {
+function stubFetch({ adminOk, adminFailureStatus = 403 }: FetchStubOptions): void {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo) => {
@@ -64,7 +69,9 @@ function stubFetch({ adminOk }: FetchStubOptions): void {
             headers: { "Content-Type": "application/json" },
           });
         }
-        return new Response("forbidden", { status: 403 });
+        return new Response("admin status unavailable", {
+          status: adminFailureStatus,
+        });
       }
       if (url.endsWith("/api/admin/documents")) {
         return new Response(
@@ -178,7 +185,7 @@ describe("App navigation", () => {
     stubFetch({ adminOk: true });
     render(<App />);
 
-    expect(screen.getByTestId("delete-data")).toBeInTheDocument();
+    expect(await screen.findByTestId("delete-data")).toBeInTheDocument();
     expect(screen.queryByTestId("chat-page")).not.toBeInTheDocument();
     expect(window.location.pathname).toBe("/admin/delete");
     expect(screen.queryByTestId("app-header")).not.toBeInTheDocument();
@@ -190,11 +197,71 @@ describe("App navigation", () => {
     stubFetch({ adminOk: true });
     render(<App />);
 
-    expect(screen.getByTestId("admin-layout")).toBeInTheDocument();
+    expect(await screen.findByTestId("admin-layout")).toBeInTheDocument();
     expect(screen.getByTestId("ingest-data")).toBeInTheDocument();
     expect(screen.queryByTestId("app-header")).not.toBeInTheDocument();
     expect(screen.queryByTestId("header-admin")).not.toBeInTheDocument();
     await flushAdminProbe();
+  });
+
+  it("shows a spinner on admin routes while the admin probe is in flight", () => {
+    window.history.pushState({}, "", "/admin/ingest");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/api/admin/status")) {
+          return new Promise(() => {
+            /* never resolves */
+          });
+        }
+        return Promise.resolve(new Response("[]", { status: 200 }));
+      }),
+    );
+    render(<App />);
+
+    expect(screen.getByTestId("admin-access-checking")).toBeInTheDocument();
+    expect(screen.queryByTestId("admin-layout")).not.toBeInTheDocument();
+  });
+
+  it("explains missing access instead of opening an admin URL on 403", async () => {
+    window.history.pushState({}, "", "/admin/ingest");
+    stubFetch({ adminOk: false });
+    render(<App />);
+
+    expect(await screen.findByTestId("admin-access-denied")).toHaveTextContent(
+      "Admin access required",
+    );
+    expect(screen.queryByTestId("admin-layout")).not.toBeInTheDocument();
+    // The admin pages never mounted, so none of their data calls ran.
+    const requested = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => String(input));
+    expect(requested.some((url) => url.includes("/api/admin/documents"))).toBe(
+      false,
+    );
+  });
+
+  it("reports an unavailable check, not missing access, when the probe fails", async () => {
+    window.history.pushState({}, "", "/admin/ingest");
+    stubFetch({ adminOk: false, adminFailureStatus: 503 });
+    render(<App />);
+
+    expect(
+      await screen.findByTestId("admin-access-unavailable"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("admin-access-denied")).not.toBeInTheDocument();
+  });
+
+  it("returns to chat from the access-required message", async () => {
+    window.history.pushState({}, "", "/admin/config");
+    stubFetch({ adminOk: false });
+    render(<App />);
+
+    fireEvent.click(await screen.findByTestId("admin-access-back"));
+
+    expect(window.location.pathname).toBe("/");
+    expect(screen.getByTestId("chat-page")).toBeInTheDocument();
   });
 
   it("redirects an unknown route back to the chat root", async () => {
@@ -225,7 +292,7 @@ describe("App navigation", () => {
     stubFetch({ adminOk: true });
     render(<App />);
 
-    expect(screen.getByTestId("admin-layout")).toBeInTheDocument();
+    expect(await screen.findByTestId("admin-layout")).toBeInTheDocument();
     expect(screen.getByTestId("admin-subnav")).toBeInTheDocument();
     expect(screen.getByTestId("delete-data")).toBeInTheDocument();
     await flushAdminProbe();

@@ -101,3 +101,10 @@
   white-space: nowrap;
   border: 0;
 }
+
+.officeLoading {
+  display: grid;
+  flex: 1 1 auto;
+  place-items: center;
+  min-height: 0;
+}

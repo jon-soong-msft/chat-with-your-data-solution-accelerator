@@ -1,18 +1,22 @@
 /**
- * Runtime backend-URL seam. The deployed SPA is a static bundle served
- * by an App Service; it learns the backend Container App origin at
- * runtime from `GET /config` (served by `frontend_app.py`) instead of
- * baking a backend URL into the bundle at build time. `App.tsx` calls
- * `loadRuntimeConfig()` once at boot; every REST wrapper reads the
- * resolved origin synchronously via `getBackendUrl()`.
+ * Runtime backend-URL seam. `GET /config` (served by `frontend_app.py`)
+ * always reports an empty backend URL in production: the frontend
+ * reverse-proxies `/api/*` to the backend Container App (see
+ * `proxy_backend` in `frontend_app.py`, pointed server-side at
+ * `BACKEND_API_URL` -- internal-only in the deployed topology, or any
+ * external backend for a standalone `frontend-only` deployment), so every
+ * REST wrapper's relative `/api/...` path already resolves correctly
+ * against the frontend's own origin. `App.tsx` calls `loadRuntimeConfig()`
+ * once at boot; every REST wrapper reads the resolved origin synchronously
+ * via `getBackendUrl()`.
  *
  * Fallback order for `getBackendUrl()`:
- *   1. the value fetched from `/config` (once `loadRuntimeConfig`
- *      resolves) -- authoritative in the deployed split-host topology,
- *      where the frontend (App Service) and backend (Container App) are
- *      different origins;
- *   2. the build-time `VITE_BACKEND_URL` (empty when unset), which keeps
- *      local dev against the Vite proxy -- and the existing unit tests --
+ *   1. the value fetched from `/config` (empty string, once
+ *      `loadRuntimeConfig` resolves);
+ *   2. the build-time `VITE_BACKEND_URL` (empty when unset) -- only
+ *      reached when `/config` itself is unreachable, which is the normal
+ *      state for the Vite dev server (no `frontend_app.py` in that
+ *      process at all), keeping local dev and the existing unit tests
  *      working unchanged.
  */
 

@@ -1,19 +1,22 @@
 /**
- * Admin "Ingest Data" page. Three independent sections share one
- * `useReducer` so per-entry status (pending / uploading / success /
- * failed) survives across re-renders without leaking into global app
- * state:
+ * Admin "Ingest Data" page. The input sections share one `useReducer`
+ * so per-entry status (pending / uploading / success / failed)
+ * survives across re-renders without leaking into global app state:
  *
  * 1. **File upload** -- drag-drop zone + browse button. Accepts
- *    `.pdf,.docx,.txt`; rejects anything larger than 50 MiB or with
- *    an unsupported extension before touching the wire. Failed
- *    entries expose a Retry button that re-fires the same `File`.
+ *    `.pdf,.docx,.txt`; rejects anything larger than 200 MiB or with
+ *    an unsupported extension before touching the wire.
  * 2. **Add URL** -- single-line text input. The URL must parse via
  *    `new URL(...)` before submission; the backend downloads the URL,
- *    stores it as a blob, and queues it for indexing, so submitted
- *    entries surface the server-stamped `ingestion_job_id` and the
- *    queued/stored status (same pipeline as file upload).
- * 3. **Reprocess all** -- prominent destructive action gated by a
+ *    stores it as a blob, and queues it for indexing (same pipeline as
+ *    file upload).
+ * 3. **Ingestion pipeline** -- one shared, animated tracker for both
+ *    uploads and URLs. Merges this session's submissions with
+ *    `GET /api/admin/documents/status` (polled every 2 s while anything
+ *    is in flight, every 15 s otherwise) to show where each document
+ *    is: uploading, queued, Document Intelligence, chunking, embedding,
+ *    indexing, indexed, or failed. Failed submissions expose Retry.
+ * 4. **Reprocess all** -- prominent destructive action gated by a
  *    typed-confirmation modal (operator must type `REPROCESS`
  *    verbatim) so a stray click never re-fans the entire documents
  *    container onto the queue.
@@ -23,6 +26,8 @@
  */
 import {
   useCallback,
+  useEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -33,6 +38,7 @@ import {
 import { Button, Input } from "@fluentui/react-components";
 import {
   addDocumentUrl,
+  getIngestionStatus,
   reprocessAll,
   uploadDocument,
 } from "@/api/admin";
@@ -42,18 +48,30 @@ import {
   UploadStatus,
 } from "@/models/status";
 import type {
+  DocumentIngestionStatus,
   IngestUrlResponse,
   ReprocessResponse,
   UploadResponse,
 } from "@/models/admin";
+import { IngestionPipeline } from "./IngestionPipeline";
+import {
+  LocalPhase,
+  buildPipelineItems,
+  describePipeline,
+  type LocalSubmission,
+} from "./pipelineView";
 import styles from "./IngestData.module.css";
 
-export const MAX_UPLOAD_SIZE_BYTES = 50 * 1024 * 1024;
+export const MAX_UPLOAD_SIZE_BYTES = 200 * 1024 * 1024;
+const MAX_UPLOAD_SIZE_MIB = MAX_UPLOAD_SIZE_BYTES / (1024 * 1024);
 export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".txt"] as const;
 export const REPROCESS_CONFIRM_TOKEN = "REPROCESS";
+export const STATUS_POLL_ACTIVE_MS = 2000;
+export const STATUS_POLL_IDLE_MS = 15000;
 
 interface UploadEntry {
   id: string;
+  createdAt: number;
   file: File;
   status: UploadStatus;
   error?: string;
@@ -62,6 +80,7 @@ interface UploadEntry {
 
 interface UrlEntry {
   id: string;
+  createdAt: number;
   url: string;
   status: SubmitStatus;
   error?: string;
@@ -151,12 +170,14 @@ export function ingestDataReducer(
     case IngestActionType.UploadStarted:
       return mapUpload(state, action.id, (u) => ({
         id: u.id,
+        createdAt: u.createdAt,
         file: u.file,
         status: UploadStatus.Uploading,
       }));
     case IngestActionType.UploadSuccess:
       return mapUpload(state, action.id, (u) => ({
         id: u.id,
+        createdAt: u.createdAt,
         file: u.file,
         status: UploadStatus.Success,
         response: action.response,
@@ -164,6 +185,7 @@ export function ingestDataReducer(
     case IngestActionType.UploadFailed:
       return mapUpload(state, action.id, (u) => ({
         id: u.id,
+        createdAt: u.createdAt,
         file: u.file,
         status: UploadStatus.Failed,
         error: action.error,
@@ -173,12 +195,14 @@ export function ingestDataReducer(
     case IngestActionType.UrlStarted:
       return mapUrl(state, action.id, (u) => ({
         id: u.id,
+        createdAt: u.createdAt,
         url: u.url,
         status: SubmitStatus.Submitting,
       }));
     case IngestActionType.UrlSuccess:
       return mapUrl(state, action.id, (u) => ({
         id: u.id,
+        createdAt: u.createdAt,
         url: u.url,
         status: SubmitStatus.Success,
         response: action.response,
@@ -231,7 +255,7 @@ function validateFile(file: File): string | null {
   }
   if (file.size > MAX_UPLOAD_SIZE_BYTES) {
     const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
-    return `File exceeds the 50 MiB limit (${sizeMb} MiB).`;
+    return `File exceeds the ${MAX_UPLOAD_SIZE_MIB} MiB limit (${sizeMb} MiB).`;
   }
   return null;
 }
@@ -252,10 +276,48 @@ function validateUrl(raw: string): string | null {
   return null;
 }
 
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function uploadPhase(status: UploadStatus): LocalPhase {
+  if (status === UploadStatus.Success) return LocalPhase.Sent;
+  if (status === UploadStatus.Failed) return LocalPhase.Failed;
+  return LocalPhase.Sending;
+}
+
+function urlPhase(status: SubmitStatus): LocalPhase {
+  if (status === SubmitStatus.Success) return LocalPhase.Sent;
+  if (status === SubmitStatus.Failed) return LocalPhase.Failed;
+  return LocalPhase.Sending;
+}
+
+function toSubmissions(
+  uploads: readonly UploadEntry[],
+  urls: readonly UrlEntry[],
+): LocalSubmission[] {
+  return [
+    ...uploads.map((entry) => ({
+      id: entry.id,
+      isUrl: false,
+      label: entry.file.name,
+      sizeBytes: entry.file.size,
+      createdAt: entry.createdAt,
+      phase: uploadPhase(entry.status),
+      error: entry.error ?? null,
+      filename: entry.response?.filename ?? null,
+      // A client-side validation failure would fail the same way again.
+      retryable:
+        entry.status === UploadStatus.Failed && validateFile(entry.file) === null,
+    })),
+    ...urls.map((entry) => ({
+      id: entry.id,
+      isUrl: true,
+      label: entry.url,
+      sizeBytes: null,
+      createdAt: entry.createdAt,
+      phase: urlPhase(entry.status),
+      error: entry.error ?? null,
+      filename: entry.response?.filename ?? null,
+      retryable: entry.status === SubmitStatus.Failed,
+    })),
+  ];
 }
 
 function errorMessage(err: unknown): string {
@@ -268,7 +330,51 @@ export function IngestData(): JSX.Element {
   const [urlError, setUrlError] = useState<string | null>(null);
   const [confirmDraft, setConfirmDraft] = useState("");
   const [isDragging, setIsDragging] = useState(false);
+  const [statusRecords, setStatusRecords] = useState<
+    DocumentIngestionStatus[]
+  >([]);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const pipelineItems = useMemo(
+    () =>
+      buildPipelineItems(
+        toSubmissions(state.uploads, state.urls),
+        statusRecords,
+      ),
+    [state.uploads, state.urls, statusRecords],
+  );
+  const anyInFlight = useMemo(
+    () => pipelineItems.some((item) => describePipeline(item).inFlight),
+    [pipelineItems],
+  );
+
+  // Poll fast while anything is moving; the loop restarts (fetching
+  // immediately) whenever work starts or settles.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const delay = anyInFlight ? STATUS_POLL_ACTIVE_MS : STATUS_POLL_IDLE_MS;
+    const tick = async (): Promise<void> => {
+      try {
+        const response = await getIngestionStatus();
+        if (cancelled) return;
+        setStatusRecords(response.documents);
+        setStatusError(null);
+      } catch (err) {
+        if (cancelled) return;
+        setStatusError(errorMessage(err));
+      }
+      timer = setTimeout(() => {
+        void tick();
+      }, delay);
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [anyInFlight]);
 
   const runUpload = useCallback(
     async (id: string, file: File): Promise<void> => {
@@ -298,6 +404,7 @@ export function IngestData(): JSX.Element {
             type: IngestActionType.UploadQueued,
             entry: {
               id,
+              createdAt: Date.now(),
               file,
               status: UploadStatus.Failed,
               error: validationError,
@@ -307,7 +414,12 @@ export function IngestData(): JSX.Element {
         }
         dispatch({
           type: IngestActionType.UploadQueued,
-          entry: { id, file, status: UploadStatus.Pending },
+          entry: {
+            id,
+            createdAt: Date.now(),
+            file,
+            status: UploadStatus.Pending,
+          },
         });
         void runUpload(id, file);
       }
@@ -370,7 +482,12 @@ export function IngestData(): JSX.Element {
     const id = newId();
     dispatch({
       type: IngestActionType.UrlAdded,
-      entry: { id, url: trimmed, status: SubmitStatus.Pending },
+      entry: {
+        id,
+        createdAt: Date.now(),
+        url: trimmed,
+        status: SubmitStatus.Pending,
+      },
     });
     setUrlDraft("");
     dispatch({ type: IngestActionType.UrlStarted, id });
@@ -399,6 +516,21 @@ export function IngestData(): JSX.Element {
       });
     }
   }, []);
+
+  const handleRetryItem = useCallback(
+    (key: string) => {
+      const upload = state.uploads.find((entry) => entry.id === key);
+      if (upload !== undefined) {
+        handleRetryUpload(upload);
+        return;
+      }
+      const url = state.urls.find((entry) => entry.id === key);
+      if (url !== undefined) {
+        void handleRetryUrl(url);
+      }
+    },
+    [state.uploads, state.urls, handleRetryUpload, handleRetryUrl],
+  );
 
   const handleReprocessOpen = useCallback(() => {
     setConfirmDraft("");
@@ -453,7 +585,7 @@ export function IngestData(): JSX.Element {
       >
         <h3 className={styles.sectionTitle}>Upload files</h3>
         <p className={styles.sectionHint}>
-          {`Accepted: ${ACCEPTED_EXTENSIONS.join(", ")}. Max 50 MiB per file.`}
+          {`Accepted: ${ACCEPTED_EXTENSIONS.join(", ")}. Max ${MAX_UPLOAD_SIZE_MIB.toString()} MiB per file. Progress appears in the ingestion pipeline below.`}
         </p>
         <div
           data-testid="upload-dropzone"
@@ -485,53 +617,6 @@ export function IngestData(): JSX.Element {
             aria-label="Browse files"
           />
         </div>
-        {state.uploads.length > 0 ? (
-          <ul
-            data-testid="upload-list"
-            className={styles.entryList}
-          >
-            {state.uploads.map((entry) => (
-              <li
-                key={entry.id}
-                data-testid={`upload-entry-${entry.id}`}
-                data-status={entry.status}
-                className={styles.entry}
-              >
-                <span className={styles.entryName}>{entry.file.name}</span>
-                <span className={styles.entryMeta}>
-                  {formatSize(entry.file.size)}
-                </span>
-                <span
-                  className={styles.entryStatus}
-                  data-testid={`upload-status-${entry.id}`}
-                >
-                  {entry.status}
-                </span>
-                {entry.status === UploadStatus.Failed &&
-                entry.error !== undefined ? (
-                  <span
-                    className={styles.entryError}
-                    data-testid={`upload-error-${entry.id}`}
-                  >
-                    {entry.error}
-                  </span>
-                ) : null}
-                {entry.status === UploadStatus.Failed ? (
-                  <Button
-                    appearance="secondary"
-                    size="small"
-                    onClick={() => {
-                      handleRetryUpload(entry);
-                    }}
-                    data-testid={`upload-retry-${entry.id}`}
-                  >
-                    Retry
-                  </Button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        ) : null}
       </section>
 
       <section
@@ -541,7 +626,8 @@ export function IngestData(): JSX.Element {
       >
         <h3 className={styles.sectionTitle}>Add URL</h3>
         <p className={styles.sectionHint}>
-          Fetch, parse, embed, and index a single web page.
+          Fetch, parse, embed, and index a single web page. It joins the
+          same ingestion pipeline as uploaded files.
         </p>
         <form
           className={styles.urlForm}
@@ -579,59 +665,14 @@ export function IngestData(): JSX.Element {
             {urlError}
           </p>
         ) : null}
-        {state.urls.length > 0 ? (
-          <ul data-testid="url-list" className={styles.entryList}>
-            {state.urls.map((entry) => (
-              <li
-                key={entry.id}
-                data-testid={`url-entry-${entry.id}`}
-                data-status={entry.status}
-                className={styles.entry}
-              >
-                <span className={styles.entryName}>{entry.url}</span>
-                <span
-                  className={styles.entryStatus}
-                  data-testid={`url-status-${entry.id}`}
-                >
-                  {entry.status}
-                </span>
-                {entry.status === SubmitStatus.Success &&
-                entry.response !== undefined ? (
-                  <span
-                    className={styles.entryMeta}
-                    data-testid={`url-result-${entry.id}`}
-                  >
-                    {entry.response.queued
-                      ? "queued for indexing"
-                      : "stored, indexing"}
-                  </span>
-                ) : null}
-                {entry.status === SubmitStatus.Failed &&
-                entry.error !== undefined ? (
-                  <span
-                    className={styles.entryError}
-                    data-testid={`url-error-${entry.id}`}
-                  >
-                    {entry.error}
-                  </span>
-                ) : null}
-                {entry.status === SubmitStatus.Failed ? (
-                  <Button
-                    appearance="secondary"
-                    size="small"
-                    onClick={() => {
-                      void handleRetryUrl(entry);
-                    }}
-                    data-testid={`url-retry-${entry.id}`}
-                  >
-                    Retry
-                  </Button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        ) : null}
       </section>
+
+      <IngestionPipeline
+        items={pipelineItems}
+        loadError={statusError}
+        live={anyInFlight}
+        onRetry={handleRetryItem}
+      />
 
       <section
         aria-label="reprocess all"

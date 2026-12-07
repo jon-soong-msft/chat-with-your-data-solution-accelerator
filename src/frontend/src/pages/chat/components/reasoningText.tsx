@@ -39,8 +39,8 @@ const REASONING_CITATION_MARKER = /(?:docs?\s*)?\[(?:doc)?(\d{1,3})\]/gi;
  * Pure marker→superscript normalizer for the reasoning feed. It rewrites
  * every reasoning citation marker (`[docN]`, `doc[N]`, `docs[N]`, bare
  * `[N]`) into the ` ^N^ ` token that `remark-supersub` renders as a
- * `<sup>` node -- the same token the answer body's `parseAnswer`
- * produces, so both feeds drive `remark-supersub` identically. The
+ * `<sup>` node, so citation numbers read as superscripts like the
+ * answer body's inline citation links. The
  * number is emitted verbatim: the reasoning panel is chain-of-thought,
  * not a clickable citation surface, so there is no renumbering against a
  * `citations` array. Leading/trailing spaces around each token preserve

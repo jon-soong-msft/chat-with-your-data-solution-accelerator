@@ -36,7 +36,7 @@ The more limited the data set, the broader the questions should be. If the data 
 
 **Use your own judgement**
 
- AI-generated content may be incorrect and should be reviewed before usage.
+ AI-generated response. Please verify against the cited sources before use.
 
 **Azure AI Search used as retriever in RAG**
 

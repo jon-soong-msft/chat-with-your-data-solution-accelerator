@@ -1,10 +1,13 @@
 """DI provider tests."""
 
+import base64
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 from backend.core.types import RuntimeConfig
@@ -15,6 +18,8 @@ from backend.dependencies import (
     get_runtime_overrides,
     get_search_provider,
     get_user_id,
+    get_user_name,
+    require_admin,
 )
 
 
@@ -341,3 +346,98 @@ def test_get_user_id_falls_back_to_default_guid_when_header_missing() -> None:
 def test_get_user_id_falls_back_to_default_guid_when_not_a_guid() -> None:
     request = _request({_PRINCIPAL_ID: "user-oid-42"})
     assert get_user_id(request) == "00000000-0000-0000-0000-000000000000"
+
+
+# ---------------------------------------------------------------------------
+# get_user_name -- principal-name header extraction (audit labels only)
+# ---------------------------------------------------------------------------
+
+
+def test_get_user_name_returns_stripped_principal_name() -> None:
+    request = _request({"x-ms-client-principal-name": "  admin@contoso.example "})
+    assert get_user_name(request) == "admin@contoso.example"
+
+
+def test_get_user_name_is_empty_when_header_missing() -> None:
+    assert get_user_name(_request({})) == ""
+
+
+def test_get_user_name_caps_length() -> None:
+    request = _request({"x-ms-client-principal-name": "a" * 1000})
+    assert get_user_name(request) == "a" * 256
+
+
+# ---------------------------------------------------------------------------
+# require_admin -- Admin app role gate for /api/admin
+#
+# Enforced only in production, where the roles come from the Easy Auth
+# `x-ms-client-principal` header (base64 JSON). No/unreadable principal ->
+# 401; principal without the Admin role -> 403.
+# ---------------------------------------------------------------------------
+
+_LONG_ROLE_TYP = "http://schemas.microsoft.com/ws/2008/06/identity/claims/role"
+
+
+def _principal(*claims: tuple[str, str], role_typ: str = _LONG_ROLE_TYP) -> str:
+    payload = {
+        "auth_typ": "aad",
+        "claims": [{"typ": typ, "val": val} for typ, val in claims],
+        "name_typ": "name",
+        "role_typ": role_typ,
+    }
+    return base64.b64encode(json.dumps(payload).encode()).decode()
+
+
+def _env(environment: str) -> Any:
+    return SimpleNamespace(environment=environment)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        _principal(("roles", "Admin")),
+        _principal((_LONG_ROLE_TYP, "Admin")),
+        _principal(("app_role", "Admin"), role_typ="app_role"),
+        # Easy Auth may drop the base64 padding.
+        _principal(("roles", "Reader"), ("roles", "Admin")).rstrip("="),
+    ],
+    ids=["short-roles-claim", "role-uri-claim", "custom-role-typ", "unpadded"],
+)
+def test_require_admin_allows_admin_role_in_production(header: str) -> None:
+    request = _request({"x-ms-client-principal": header})
+    assert require_admin(request, _env("production")) is None
+
+
+def test_require_admin_rejects_missing_principal_with_401() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        require_admin(_request({}), _env("production"))
+    assert exc_info.value.status_code == 401
+
+
+def test_require_admin_rejects_unreadable_principal_with_401() -> None:
+    request = _request({"x-ms-client-principal": "not base64 json"})
+    with pytest.raises(HTTPException) as exc_info:
+        require_admin(request, _env("production"))
+    assert exc_info.value.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        _principal(("roles", "Reader")),
+        _principal(("name", "Admin")),
+        _principal(),
+    ],
+    ids=["other-role", "admin-in-non-role-claim", "no-claims"],
+)
+def test_require_admin_rejects_principal_without_admin_role_with_403(
+    header: str,
+) -> None:
+    request = _request({"x-ms-client-principal": header})
+    with pytest.raises(HTTPException) as exc_info:
+        require_admin(request, _env("production"))
+    assert exc_info.value.status_code == 403
+
+
+def test_require_admin_skips_the_check_outside_production() -> None:
+    assert require_admin(_request({}), _env("local")) is None

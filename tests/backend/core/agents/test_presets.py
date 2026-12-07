@@ -11,6 +11,7 @@ from backend.core.agents.presets import (
     AssistantType,
     body_for,
 )
+from backend.core.persona import active_persona
 
 
 # ---------------------------------------------------------------------------
@@ -61,6 +62,40 @@ def test_default_body_carries_its_key_phrases() -> None:
 def test_contract_and_employee_bodies_carry_their_persona() -> None:
     assert "Contract Assistant" in body_for(AssistantType.CONTRACT)
     assert "HR Assistant" in body_for(AssistantType.EMPLOYEE)
+
+
+def test_default_body_asks_clarifying_questions_instead_of_echoing() -> None:
+    body = body_for(AssistantType.DEFAULT)
+    assert "## On understanding the user's request:" in body
+    assert "clarifying questions" in body
+    assert "**Never** restate, paraphrase, reformat, or polish" in body
+
+
+def test_default_body_carries_the_persona_identity() -> None:
+    body = body_for(AssistantType.DEFAULT)
+    profile = active_persona().persona.assistant.profile
+    assert profile
+    assert "\n".join(profile) in body
+    assert presets.PERSONA_PROFILE_MARKER not in body
+    assert "private model trained by Open AI" not in body
+
+
+def test_profile_marker_lines_are_replaced_by_the_profile() -> None:
+    lines = ["## Profile:", "  {persona_profile}  ", "- Be concise."]
+    assert presets._with_profile(lines, ("- I am Zed.", "- I help.")) == (
+        "## Profile:\n- I am Zed.\n- I help.\n- Be concise."
+    )
+
+
+def test_bodies_without_the_marker_are_joined_unchanged() -> None:
+    assert presets._with_profile("a\nb", ("- ignored",)) == "a\nb"
+    assert presets._with_profile(["a", "b"], ("- ignored",)) == "a\nb"
+
+
+def test_only_the_default_body_carries_the_persona_profile() -> None:
+    profile = "\n".join(active_persona().persona.assistant.profile)
+    assert profile not in body_for(AssistantType.CONTRACT)
+    assert profile not in body_for(AssistantType.EMPLOYEE)
 
 
 def test_answering_personas_have_no_rag_template_placeholders() -> None:

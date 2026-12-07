@@ -60,10 +60,12 @@ SCRIPT_START=$(date +%s)
 # Service definitions — one entry per deployable service.
 # Add a row here to onboard a new service; nothing else needs to change.
 # =============================================================================
-# Parallel arrays: Name, Dockerfile, ServiceTag
-SVC_NAMES=(       "rag-frontend"              "rag-backend"              "rag-functions"             )
-SVC_DOCKERFILES=( "docker/Dockerfile.frontend" "docker/Dockerfile.backend" "docker/Dockerfile.functions" )
-SVC_TAGS=(        "frontend"                  "backend"                  "function"                  )
+# Parallel arrays: Name, Dockerfile, ServiceTag, Optional (built only when its
+# Container App exists, e.g. the Microsoft 365 agent gated by enableM365Agent)
+SVC_NAMES=(       "rag-frontend"              "rag-backend"              "rag-functions"              "rag-m365agent"              )
+SVC_DOCKERFILES=( "docker/Dockerfile.frontend" "docker/Dockerfile.backend" "docker/Dockerfile.functions" "docker/Dockerfile.m365agent" )
+SVC_TAGS=(        "frontend"                  "backend"                  "function"                   "m365agent"                  )
+SVC_OPTIONAL=(    false                       false                      false                        true                         )
 
 # Tracks whether THIS run temporarily opened a WAF-locked ACR (for cleanup)
 ACR_OPENED_FOR_BUILD=false
@@ -198,6 +200,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 write_info "Repo root : $REPO_ROOT"
 
+# Persona package baked into the images (personas/README.md).
+PERSONA="$(printf '%s' "${CWYD_PERSONA:-}" | tr -d '[:space:]')"
+PERSONA="${PERSONA:-default}"
+if [[ ! -f "$REPO_ROOT/personas/$PERSONA/persona.json" ]]; then
+    echo "Error: Persona '$PERSONA' not found: personas/$PERSONA/persona.json is missing. Set CWYD_PERSONA to a folder under personas/." >&2
+    exit 1
+fi
+write_success "Persona : $PERSONA"
+
 ACR_NAME=$(az acr list --resource-group "$RESOURCE_GROUP_NAME" --query "[0].name" --output tsv 2>/dev/null || true)
 if [[ -z "$ACR_NAME" ]]; then
     echo "Error: No ACR found in '$RESOURCE_GROUP_NAME'. Run 'azd provision' first." >&2
@@ -212,6 +223,31 @@ if [[ -z "$MI_CLIENT_ID" ]]; then
 else
     write_success "UAMI client id : $MI_CLIENT_ID"
 fi
+
+# Resolve the Container App for a service tag (azd tag first, name fallback).
+get_service_app_name() {
+    local tag=$1 name
+    name=$(az containerapp list \
+        --resource-group "$RESOURCE_GROUP_NAME" \
+        --query "[?tags.\"azd-service-name\"=='${tag}'].name | [0]" \
+        --output tsv 2>/dev/null || true)
+    if [[ -z "$name" || "$name" == "None" ]]; then
+        name=$(az containerapp list \
+            --resource-group "$RESOURCE_GROUP_NAME" \
+            --query "[?starts_with(name, 'ca-${tag}-')].name | [0]" \
+            --output tsv 2>/dev/null || true)
+    fi
+    [[ "$name" == "None" ]] && name=""
+    echo "$name"
+}
+
+# Drop optional services whose Container App was not provisioned.
+for i in "${!SVC_NAMES[@]}"; do
+    if [[ "${SVC_OPTIONAL[$i]}" == "true" && -z "$(get_service_app_name "${SVC_TAGS[$i]}")" ]]; then
+        write_info "Skipping optional service ${SVC_NAMES[$i]} (no Container App)"
+        unset 'SVC_NAMES[i]' 'SVC_DOCKERFILES[i]' 'SVC_TAGS[i]' 'SVC_OPTIONAL[i]'
+    fi
+done
 write_elapsed
 
 # =============================================================================
@@ -240,6 +276,7 @@ for i in "${!SVC_NAMES[@]}"; do
 
     cp -r "$REPO_ROOT/src"            "$CONTEXT_DIR/"
     cp -r "$REPO_ROOT/docker"         "$CONTEXT_DIR/"
+    cp -r "$REPO_ROOT/personas"       "$CONTEXT_DIR/"
     cp    "$REPO_ROOT/pyproject.toml" "$CONTEXT_DIR/"
     cp    "$REPO_ROOT/uv.lock"        "$CONTEXT_DIR/"
 
@@ -249,6 +286,7 @@ for i in "${!SVC_NAMES[@]}"; do
         --registry "$ACR_NAME" \
         --image    "${SVC_NAME}:${TAG}" \
         --file     "$(to_native_path "${CONTEXT_DIR}/${SVC_DOCKERFILE}")" \
+        --build-arg "CWYD_PERSONA=${PERSONA}" \
         "$(to_native_path "$CONTEXT_DIR")" || build_exit=$?
 
     rm -rf "$CONTEXT_DIR"
@@ -275,21 +313,9 @@ for i in "${!SVC_NAMES[@]}"; do
     SVC_SERVICE_TAG="${SVC_TAGS[$i]}"
 
     echo ""
-    # Primary: azd-service-name tag set by azd provision
-    APP_NAME=$(az containerapp list \
-        --resource-group "$RESOURCE_GROUP_NAME" \
-        --query "[?tags.\"azd-service-name\"=='${SVC_SERVICE_TAG}'].name | [0]" \
-        --output tsv 2>/dev/null || true)
+    APP_NAME=$(get_service_app_name "$SVC_SERVICE_TAG")
 
-    # Fallback: Bicep naming convention ca-<service>-<suffix>
-    if [[ -z "$APP_NAME" || "$APP_NAME" == "None" ]]; then
-        APP_NAME=$(az containerapp list \
-            --resource-group "$RESOURCE_GROUP_NAME" \
-            --query "[?starts_with(name, 'ca-${SVC_SERVICE_TAG}-')].name | [0]" \
-            --output tsv 2>/dev/null || true)
-    fi
-
-    if [[ -z "$APP_NAME" || "$APP_NAME" == "None" ]]; then
+    if [[ -z "$APP_NAME" ]]; then
         write_warn "No Container App found for service tag '${SVC_SERVICE_TAG}' — skipping"
         continue
     fi

@@ -7,11 +7,12 @@ import pytest
 from azure.storage.blob.aio import ContainerClient
 
 from backend.core.providers.embedders.base import BaseEmbedder
-from backend.core.providers.parsers.base import BaseParser
+from backend.core.providers.parsers.base import BaseParser, ExtractedDocument
 from backend.core.providers.search.base import BaseSearch
 from backend.core.types import Chunk, EmbeddingResult, SearchDocument
 from functions.batch_push.handler import batch_push_handler
 from functions.core.contracts import BatchPushQueueMessage
+from functions.core.ingestion_status import IngestionStage, StatusReporter
 
 
 class _FakeDownloader:
@@ -35,14 +36,22 @@ class _FakeContainerClient:
         return _FakeDownloader(self._payload)
 
 
+class _PreparedExtraction(ExtractedDocument):
+    def __init__(self, chunks: list[Chunk]) -> None:
+        self._chunks = chunks
+
+    def chunk(self) -> list[Chunk]:
+        return list(self._chunks)
+
+
 class _StubParser(BaseParser):
     def __init__(self, chunks: list[Chunk]) -> None:
         self._chunks = chunks
         self.calls: list[tuple[bytes, str]] = []
 
-    async def parse(self, content: bytes, *, source: str) -> list[Chunk]:
+    async def extract(self, content: bytes, *, source: str) -> ExtractedDocument:
         self.calls.append((content, source))
-        return list(self._chunks)
+        return _PreparedExtraction(self._chunks)
 
 
 class _StubEmbedder(BaseEmbedder):
@@ -165,3 +174,136 @@ async def test_vector_count_mismatch_raises_runtimeerror() -> None:
             search_provider,
         )
     search_provider.merge_or_upload_documents.assert_not_called()
+
+
+class _RecordingReporter(StatusReporter):
+    def __init__(self) -> None:
+        self.reports: list[tuple[IngestionStage, int | None]] = []
+
+    async def report(
+        self, stage: IngestionStage, *, chunk_count: int | None = None
+    ) -> None:
+        self.reports.append((stage, chunk_count))
+
+
+@pytest.mark.asyncio
+async def test_reporter_receives_every_stage_in_pipeline_order() -> None:
+    chunks = [
+        Chunk(id="doc.txt__0", content="hello", source="doc.txt", index=0),
+        Chunk(id="doc.txt__1", content="world", source="doc.txt", index=1),
+    ]
+    reporter = _RecordingReporter()
+    search_provider = cast(BaseSearch, AsyncMock(spec=["merge_or_upload_documents"]))
+    search_provider.merge_or_upload_documents = AsyncMock(return_value=[])  # type: ignore[method-assign]
+
+    await batch_push_handler(
+        _message(),
+        _as_container(_FakeContainerClient(payload=b"hello\n\nworld")),
+        _StubParser(chunks),
+        _StubEmbedder(
+            [EmbeddingResult(vectors=[[0.1, 0.2], [0.3, 0.4]], model="fake")]
+        ),
+        search_provider,
+        reporter=reporter,
+    )
+
+    assert reporter.reports == [
+        (IngestionStage.DOWNLOADING, None),
+        (IngestionStage.EXTRACTING, None),
+        (IngestionStage.CHUNKING, None),
+        (IngestionStage.EMBEDDING, 2),
+        (IngestionStage.INDEXING, None),
+        (IngestionStage.INDEXED, None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reporter_marks_zero_chunk_documents_empty() -> None:
+    reporter = _RecordingReporter()
+    search_provider = cast(BaseSearch, AsyncMock(spec=["merge_or_upload_documents"]))
+
+    await batch_push_handler(
+        _message(),
+        _as_container(_FakeContainerClient(payload=b"   ")),
+        _StubParser([]),
+        _StubEmbedder([]),
+        search_provider,
+        reporter=reporter,
+    )
+
+    assert reporter.reports == [
+        (IngestionStage.DOWNLOADING, None),
+        (IngestionStage.EXTRACTING, None),
+        (IngestionStage.CHUNKING, None),
+        (IngestionStage.EMPTY, 0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reporter_stops_at_the_stage_that_raised() -> None:
+    chunks = [Chunk(id="doc.txt__0", content="hello", source="doc.txt", index=0)]
+    reporter = _RecordingReporter()
+    search_provider = cast(BaseSearch, AsyncMock(spec=["merge_or_upload_documents"]))
+
+    with pytest.raises(RuntimeError, match="vector count mismatch"):
+        await batch_push_handler(
+            _message(),
+            _as_container(_FakeContainerClient(payload=b"hello")),
+            _StubParser(chunks),
+            _StubEmbedder([]),
+            search_provider,
+            reporter=reporter,
+        )
+
+    assert reporter.reports[-1] == (IngestionStage.EMBEDDING, 1)
+
+
+class _OrderTrackingExtraction(ExtractedDocument):
+    def __init__(self, log: list[str], chunks: list[Chunk]) -> None:
+        self._log = log
+        self._chunks = chunks
+
+    def chunk(self) -> list[Chunk]:
+        self._log.append("chunk()")
+        return list(self._chunks)
+
+
+class _OrderTrackingParser(BaseParser):
+    def __init__(self, log: list[str], chunks: list[Chunk]) -> None:
+        self._log = log
+        self._chunks = chunks
+
+    async def extract(self, content: bytes, *, source: str) -> ExtractedDocument:
+        self._log.append("extract()")
+        return _OrderTrackingExtraction(self._log, self._chunks)
+
+
+class _LoggingReporter(StatusReporter):
+    def __init__(self, log: list[str]) -> None:
+        self._log = log
+
+    async def report(
+        self, stage: IngestionStage, *, chunk_count: int | None = None
+    ) -> None:
+        self._log.append(stage.value)
+
+
+@pytest.mark.asyncio
+async def test_each_stage_is_reported_before_its_work_runs() -> None:
+    log: list[str] = []
+    chunks = [Chunk(id="doc.txt__0", content="hello", source="doc.txt", index=0)]
+    search_provider = cast(BaseSearch, AsyncMock(spec=["merge_or_upload_documents"]))
+    search_provider.merge_or_upload_documents = AsyncMock(return_value=[])  # type: ignore[method-assign]
+
+    await batch_push_handler(
+        _message(),
+        _as_container(_FakeContainerClient(payload=b"hello")),
+        _OrderTrackingParser(log, chunks),
+        _StubEmbedder([EmbeddingResult(vectors=[[0.1]], model="fake")]),
+        search_provider,
+        reporter=_LoggingReporter(log),
+    )
+
+    # Extraction and chunking are separate calls, each stamped while it runs.
+    assert log[:5] == ["downloading", "extracting", "extract()", "chunking", "chunk()"]
+    assert log[5:] == ["embedding", "indexing", "indexed"]

@@ -4,21 +4,26 @@
  * plus the app header on the chat route only (admin routes hide the
  * header so `<AdminLayout>` owns the admin chrome). Browser routes:
  * `/` -> chat; `/admin` -> the
- * `<AdminLayout>` shell wrapping the `ingest|delete|config`
+ * `<AdminLayout>` shell wrapping the `ingest|delete|config|activity`
  * pages (bare `/admin` redirects to `ingest`); any other path ->
- * redirect to `/`.
+ * redirect to `/`. Every route also renders `<AppFooter>`, a floating
+ * release-version badge.
  *
  * On mount `AppShell` loads the runtime `/config` backend URL, then
  * pings `/api/health` (so docker compose can verify backend wiring) and
- * runs a one-shot `getAdminStatus()`
- * probe: a 2xx surfaces the gated admin entry, any non-2xx (or
- * transport failure) keeps it hidden so non-admin sessions never see a
- * dead-end link. Alongside the health probe, `AppShell` runs the Easy
- * Auth `/.auth/me` lookup (via `useAuth`) to resolve the signed-in user
+ * runs a one-shot `probeAdminAccess()` check of `/api/admin/status`:
+ * granted surfaces the admin entry, anything else keeps it hidden so
+ * non-admin sessions never see a dead-end link. The admin routes render
+ * through `<AdminAccessGate>`, which shows the admin pages only once
+ * access is granted (a direct `/admin` link from a user without the
+ * Admin role gets an explanation instead). Alongside the health probe,
+ * `AppShell` runs the Easy Auth `/.auth/me` lookup (via `useAuth`) to
+ * resolve the signed-in user
  * -- or the default user when no principal is present -- so every API call
  * forwards a per-user `x-ms-client-principal-id`. `historyOpen`,
- * `newChatNonce`, and
- * `adminAvailable` live here as the single source of truth feeding both
+ * `newChatNonce`, the chat view (classic or office, remembered per
+ * browser and linkable with `?view=office`), and
+ * `adminAccess` live here as the single source of truth feeding both
  * the header and the routed view; the admin entry maps to
  * `navigate(SectionPath[...])`.
  */
@@ -32,18 +37,25 @@ import {
   useNavigate,
 } from "react-router";
 import { Header } from "./components/Header/Header";
+import { AppFooter } from "./components/Footer/AppFooter";
 import { CoralShellColumn } from "./components/CoralShell/CoralShellColumn";
 import { CoralShellRow } from "./components/CoralShell/CoralShellRow";
 import { ChatPage } from "./pages/chat/ChatPage";
+import { AdminAccessGate } from "./pages/admin/AdminAccessGate";
 import { AdminLayout } from "./pages/admin/AdminLayout";
 import { IngestData } from "./pages/admin/IngestData/IngestData";
 import { DeleteData } from "./pages/admin/DeleteData/DeleteData";
 import { Configuration } from "./pages/admin/Configuration/Configuration";
-import { getAdminStatus } from "./api/admin";
+import { ActivityLog } from "./pages/admin/ActivityLog/ActivityLog";
+import { probeAdminAccess } from "./api/admin";
 import { getBackendUrl, loadRuntimeConfig } from "./api/runtimeConfig";
 import { getUserInfo } from "./api/auth";
 import { useAuth } from "./hooks/useAuth";
+import { AdminAccess } from "./models/admin";
+import { ChatView } from "./models/office";
+import { PERSONA } from "./persona/persona";
 import { Section, SectionPath } from "./models/sections";
+import { useChatViewPreference } from "./pages/office/useChatViewPreference";
 import { FluentThemeBridge } from "./theme/FluentThemeBridge";
 import { ThemeProvider } from "./theme/themeContext";
 import "./theme/tokens.css";
@@ -97,18 +109,26 @@ function AppShell(): JSX.Element {
   // the App shell (avoids lifting ChatProvider up a layer, which would
   // be a structural change).
   const [newChatNonce, setNewChatNonce] = useState(0);
-  // `null` = probe in-flight; `true`/`false` = settled. Tri-state lets
-  // the header render its nav slot synchronously while keeping the
-  // Admin button hidden until the probe resolves.
-  const [adminAvailable, setAdminAvailable] = useState<boolean | null>(null);
+  // Survives the New chat remount so the Office chat drawer stays open.
+  const [officeDrawerOpen, setOfficeDrawerOpen] = useState(false);
+  // Starts at `Checking` so the header keeps the Admin button hidden and
+  // the admin routes show a spinner until the probe settles.
+  const [adminAccess, setAdminAccess] = useState<AdminAccess>(
+    AdminAccess.Checking,
+  );
   const { auth, resolve } = useAuth();
+  const { view, setView } = useChatViewPreference();
+  const officeView = view === ChatView.Office;
 
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
-    // Resolve the runtime backend origin from `/config` before probing,
-    // so the deployed split-host SPA targets the backend Container App
-    // rather than its own App Service host.
+    // Resolve the runtime config from `/config` before probing (the
+    // Vite-dev-server fallback path in `getBackendUrl()` needs it
+    // settled first; in every deployed topology it resolves to the
+    // empty string, since the frontend's own `/api/*` reverse proxy --
+    // `proxy_backend` in `frontend_app.py` -- resolves the backend hop
+    // server-side).
     void loadRuntimeConfig()
       .then(() => fetchHealth(controller.signal))
       .then(async (next) => {
@@ -133,15 +153,10 @@ function AppShell(): JSX.Element {
   useEffect(() => {
     let cancelled = false;
     void loadRuntimeConfig()
-      .then(() => getAdminStatus())
-      .then(() => {
+      .then(() => probeAdminAccess())
+      .then((access) => {
         if (!cancelled) {
-          setAdminAvailable(true);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setAdminAvailable(false);
+          setAdminAccess(access);
         }
       });
     return () => {
@@ -168,7 +183,8 @@ function AppShell(): JSX.Element {
       </h1>
       {!onAdminRoute && (
         <Header
-          title="Chat with your data"
+          title={PERSONA.branding.headerTitle}
+          subtitle={PERSONA.branding.headerSubtitle}
           historyOpen={historyOpen}
           onToggleHistory={() => {
             setHistoryOpen((v) => !v);
@@ -179,10 +195,18 @@ function AppShell(): JSX.Element {
           onNavigateHome={() => {
             void navigate(SectionPath[Section.Chat]);
           }}
-          adminAvailable={adminAvailable}
+          adminAvailable={
+            adminAccess === AdminAccess.Checking
+              ? null
+              : adminAccess === AdminAccess.Granted
+          }
           userInfo={auth.userInfo}
           onOpenAdmin={() => {
             void navigate(SectionPath[Section.AdminIngest]);
+          }}
+          officeView={officeView}
+          onToggleOfficeView={() => {
+            setView(officeView ? ChatView.Classic : ChatView.Office);
           }}
         />
       )}
@@ -217,9 +241,24 @@ function AppShell(): JSX.Element {
         <Routes>
           <Route
             path={SectionPath[Section.Chat]}
-            element={<ChatPage key={newChatNonce} historyOpen={historyOpen} />}
+            element={
+              <ChatPage
+                key={newChatNonce}
+                historyOpen={historyOpen}
+                officeView={officeView}
+                officeDrawerOpen={officeDrawerOpen}
+                onOfficeDrawerOpenChange={setOfficeDrawerOpen}
+              />
+            }
           />
-          <Route path={ADMIN_BASE_PATH} element={<AdminLayout />}>
+          <Route
+            path={ADMIN_BASE_PATH}
+            element={
+              <AdminAccessGate access={adminAccess}>
+                <AdminLayout />
+              </AdminAccessGate>
+            }
+          >
             <Route
               index
               element={
@@ -238,6 +277,10 @@ function AppShell(): JSX.Element {
               path={adminChildPath(Section.AdminConfig)}
               element={<Configuration />}
             />
+            <Route
+              path={adminChildPath(Section.AdminActivity)}
+              element={<ActivityLog />}
+            />
           </Route>
           <Route
             path="*"
@@ -245,6 +288,7 @@ function AppShell(): JSX.Element {
           />
         </Routes>
       </CoralShellRow>
+      <AppFooter />
     </CoralShellColumn>
   );
 }

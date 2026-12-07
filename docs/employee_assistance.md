@@ -20,7 +20,7 @@ The following is the Chat With Your Data configuration that we suggest to optimi
 
 - **Azure AI Search semantic ranking**: Enable semantic ranking so Azure AI Search surfaces the most relevant handbook and policy passages for each query.
 - **Top K 15**: Retrieve the top 15 most relevant chunks so the assistant has enough context to answer precisely without diluting relevance.
-- **Azure OpenAI gpt-5.4-mini model**: The solution deploys the Azure OpenAI gpt-5.4-mini model for advanced natural language processing. This model handles nuanced policy questions and produces clear, contextually appropriate responses.
+- **Azure OpenAI gpt-5.6-sol model**: The solution deploys the Azure OpenAI gpt-5.6-sol model for advanced natural language processing. This model handles nuanced policy questions and produces clear, contextually appropriate responses.
 
 By applying this configuration, you can improve the efficiency, accuracy, and overall performance of the Chat With Your Data Employee Assistant, so it meets the expectations of professionals.
 
@@ -28,25 +28,23 @@ By applying this configuration, you can improve the efficiency, accuracy, and ov
 
 Configure the assistant from the admin **Configuration** page in the web app:
 
-- Set **Assistant Type** to **Employee Assistant** to load the employee persona into the editable answering prompt.
-- Enable **semantic search**.
-- Set **Top K** to `15`.
+- Set **Assistant type** to `employee assistant` to load the employee persona into the editable **System prompt**.
+- Turn on **Use semantic search**.
+- Set **Search top K** to `15`.
 - Save the configuration.
 
-The gpt-5.4-mini chat model is selected at deployment time through the `azd` environment, so no runtime change is required.
+The gpt-5.6-sol chat model is selected at deployment time through the `azd` environment, so no runtime change is required.
 
 ## Admin Configuration
-The admin **Configuration** page includes an **Assistant Type** dropdown. The options are:
+The admin **Configuration** page includes an **Assistant type** dropdown with three options:
 
-- **Default**: the default Chat With Your Data persona.
+- `default`: the default Chat With Your Data persona.
+- `contract assistant`: the contract persona described in [Contract Assistant](contract_assistance.md).
+- `employee assistant`: the Employee Assistant (HR) persona.
 
-![UnSelected](images/cwyd_admin_contract_unselected.png)
+![Assistant type set to employee assistant, with the employee persona loaded into the System prompt field](images/screenshot-assistant-type-employee.png)
 
-- **Employee Assistant**: the Employee Assistant persona.
-
-![Checked](images/cwyd_admin_employe_selected.png)
-
-Selecting "Employee Assistant" loads the employee persona into the answering-prompt field, and selecting the default loads the default persona. If you have edited the answering prompt, changing the dropdown overwrites your edits with the selected persona. Ensure you **Save the Configuration** after making this change.
+Selecting `employee assistant` loads the employee persona into the **System prompt** field, and selecting `default` loads the default persona. If you have edited the system prompt, changing the dropdown overwrites your edits with the selected persona. Select **Save** after making this change.
 
 ## Employee Assistant Prompt
 The employee persona instructs the assistant to act as an HR helper: answer employee policy questions accurately from the retrieved handbook and policy documents, keep a professional and supportive tone, and direct the employee to HR when the answer is not in the documents. The persona carries the behavioral instructions only; the solution injects the retrieved sources and enforces citations automatically.

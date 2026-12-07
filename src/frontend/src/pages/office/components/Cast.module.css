@@ -1,0 +1,563 @@
+/*
+ * Office cast: how robots and the cat move in each pose. A character's
+ * root carries data-pose / data-back / data-seated / data-hold /
+ * data-beckon (see Character.tsx); every rule here keys off those
+ * attributes and only animates transform and opacity. The focus ring
+ * and the nap "Zz" use the persona's office palette custom properties.
+ */
+
+.actor {
+  cursor: pointer;
+  outline: none;
+}
+
+.rig,
+.seat,
+.arm,
+.leg,
+.head,
+.page,
+.eyes,
+.tail,
+.catHead,
+.catBody,
+.catLeg,
+.focusRing {
+  transform-box: fill-box;
+}
+
+.rig {
+  transform-origin: 50% 100%;
+}
+
+.seat {
+  transition: transform 0.25s ease;
+}
+
+.arm {
+  transform-origin: 50% 6%;
+  transition: transform 0.28s ease;
+}
+
+.leg {
+  transform-origin: 50% 0%;
+}
+
+.head {
+  transform-origin: 50% 100%;
+  transition: transform 0.3s ease;
+}
+
+.shadow {
+  fill: rgba(10, 40, 45, 0.2);
+}
+
+.focusRing {
+  fill: none;
+  stroke: var(--office-primary-light);
+  stroke-width: 2;
+  opacity: 0;
+  transform-origin: center;
+}
+
+.actor:hover .focusRing,
+.actor:focus-visible .focusRing {
+  opacity: 0.9;
+}
+
+.actor[data-beckon="true"] .focusRing {
+  opacity: 1;
+  animation: beckon 1.4s ease-in-out infinite;
+}
+
+.actor[data-seated="true"] .seat {
+  transform: translateY(7px);
+}
+
+.actor[data-seated="true"] .leg {
+  visibility: hidden;
+}
+
+.actor[data-back="true"] .frontOnly {
+  display: none;
+}
+
+.actor[data-back="false"] .backOnly {
+  display: none;
+}
+
+/* ------------------------------------------------------- hand props */
+
+.openBook,
+.prop {
+  display: none;
+}
+
+.actor[data-hold="tablet"] .prop[data-prop="tablet"],
+.actor[data-hold="clipboard"] .prop[data-prop="clipboard"],
+.actor[data-hold="folder"] .prop[data-prop="folder"],
+.actor[data-hold="scroll"] .prop[data-prop="scroll"],
+.actor[data-pose="write"] .prop[data-prop="pen"],
+.actor[data-pose="sip"] .prop[data-prop="cup"],
+.actor[data-pose="inspect"] .prop[data-prop="magnifier"],
+.actor[data-pose="stamp"] .prop[data-prop="stamp"],
+.actor[data-pose="read"] .openBook {
+  display: inline;
+}
+
+.actor[data-back="true"] .prop,
+.actor[data-back="true"] .openBook {
+  display: none;
+}
+
+/* ----------------------------------------------------------- robots */
+
+.robot .eyes {
+  transform-origin: 50% 50%;
+  animation: blink 4.6s infinite;
+}
+
+.actor[data-pose="idle"] .robot .rig,
+.actor[data-pose="sit"] .robot .rig {
+  animation: breathe 2.8s ease-in-out infinite;
+}
+
+.actor[data-pose="walk"] .rig {
+  animation: hop 0.25s ease-in-out infinite alternate;
+}
+
+.actor[data-pose="walk"] .legL,
+.actor[data-pose="walk"] .armR {
+  animation: swingA 0.5s ease-in-out infinite;
+}
+
+.actor[data-pose="walk"] .legR,
+.actor[data-pose="walk"] .armL {
+  animation: swingB 0.5s ease-in-out infinite;
+}
+
+.actor[data-pose="reach"] .armR {
+  transform: rotate(-165deg);
+}
+
+.actor[data-pose="reach"] .armL {
+  transform: rotate(14deg);
+}
+
+.actor[data-pose="reach"] .rig {
+  transform: translateY(-3px);
+}
+
+.actor[data-pose="read"] .armL {
+  transform: rotate(-42deg);
+}
+
+.actor[data-pose="read"] .armR {
+  transform: rotate(42deg);
+}
+
+.actor[data-pose="read"] .head {
+  transform: rotate(4deg);
+}
+
+.actor[data-pose="read"] .page {
+  transform-origin: 0% 50%;
+  animation: pageFlip 1.6s ease-in-out infinite;
+}
+
+.actor[data-pose="type"] .armL {
+  animation: tapLeft 0.24s ease-in-out infinite alternate;
+}
+
+.actor[data-pose="type"] .armR {
+  animation: tapRight 0.24s ease-in-out infinite alternate-reverse;
+}
+
+.actor[data-pose="write"] .armR {
+  animation: scribble 0.55s ease-in-out infinite;
+}
+
+.actor[data-pose="write"] .armL {
+  transform: rotate(-32deg);
+}
+
+.actor[data-pose="write"] .head {
+  transform: rotate(5deg) translateY(1.5px);
+}
+
+.actor[data-pose="think"] .armR {
+  transform: rotate(138deg);
+}
+
+.actor[data-pose="think"] .head {
+  transform: rotate(-7deg);
+}
+
+.actor[data-pose="wave"] .armR {
+  animation: wave 0.32s ease-in-out infinite alternate;
+}
+
+.actor[data-pose="cheer"] .armR {
+  transform: rotate(-160deg);
+}
+
+.actor[data-pose="cheer"] .armL {
+  transform: rotate(160deg);
+}
+
+.actor[data-pose="cheer"] .rig {
+  animation: jump 0.5s ease-in-out infinite;
+}
+
+.actor[data-pose="shrug"] .armR {
+  transform: rotate(-68deg);
+}
+
+.actor[data-pose="shrug"] .armL {
+  transform: rotate(68deg);
+}
+
+.actor[data-pose="shrug"] .head {
+  transform: rotate(-8deg);
+}
+
+.actor[data-pose="climb"] .legL {
+  animation: swingA 0.7s ease-in-out infinite;
+}
+
+.actor[data-pose="climb"] .legR {
+  animation: swingB 0.7s ease-in-out infinite;
+}
+
+.actor[data-pose="climb"] .armR {
+  animation: climbRight 0.7s ease-in-out infinite;
+}
+
+.actor[data-pose="climb"] .armL {
+  animation: climbLeft 0.7s ease-in-out infinite;
+}
+
+.actor[data-pose="scratch"] .armR {
+  animation: scratch 0.25s ease-in-out infinite alternate;
+}
+
+.actor[data-pose="stop"] .armR {
+  transform: rotate(-128deg);
+}
+
+.actor[data-pose="stop"] .head {
+  transform: rotate(-4deg);
+}
+
+.actor[data-pose="inspect"] .armR {
+  animation: inspect 1.2s ease-in-out infinite alternate;
+}
+
+.actor[data-pose="sip"] .armR {
+  animation: sip 2s ease-in-out infinite;
+}
+
+.actor[data-pose="phone"] .armR {
+  transform: rotate(155deg);
+}
+
+.actor[data-pose="phone"] .head {
+  transform: rotate(-5deg);
+}
+
+.actor[data-pose="stamp"] .armR {
+  animation: stamp 0.42s ease-in infinite alternate;
+}
+
+/* -------------------------------------------------------------- cat */
+
+.tail {
+  transform-origin: 0% 100%;
+  animation: tail 2.2s ease-in-out infinite;
+}
+
+.catHead,
+.catBody {
+  transform-origin: 50% 100%;
+  transition: transform 0.3s;
+}
+
+.zzz {
+  display: none;
+}
+
+.actor[data-pose="nap"] .zzz {
+  display: inline;
+}
+
+.zzzText {
+  font-size: 7px;
+  font-weight: 800;
+  fill: var(--office-primary-light);
+}
+
+.zzzBig {
+  font-size: 9px;
+}
+
+.actor[data-pose="nap"] .zzzText {
+  animation: zzz 2.6s ease-in-out infinite;
+}
+
+.actor[data-pose="nap"] .zzzBig {
+  animation-delay: 0.6s;
+}
+
+.actor[data-pose="nap"] .catHead {
+  transform: translate(5px, 7px) rotate(-6deg);
+}
+
+.actor[data-pose="nap"] .catBody {
+  transform: scale(1.08, 0.8);
+}
+
+.actor[data-pose="nap"] .catLeg {
+  visibility: hidden;
+}
+
+.actor[data-pose="sit"] .cat .rig {
+  animation: breathe 2.2s ease-in-out infinite;
+}
+
+.actor[data-pose="walk"] .pawL {
+  animation: paw 0.36s ease-in-out infinite;
+}
+
+.actor[data-pose="walk"] .pawR {
+  animation: paw 0.36s ease-in-out infinite reverse;
+}
+
+/* ------------------------------------------------------- keyframes */
+
+@keyframes beckon {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.3);
+    opacity: 0.3;
+  }
+}
+
+@keyframes blink {
+  0%,
+  46%,
+  50%,
+  100% {
+    transform: scaleY(1);
+  }
+  48% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-1.1px);
+  }
+}
+
+@keyframes hop {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes swingA {
+  0%,
+  100% {
+    transform: rotate(18deg);
+  }
+  50% {
+    transform: rotate(-18deg);
+  }
+}
+
+@keyframes swingB {
+  0%,
+  100% {
+    transform: rotate(-18deg);
+  }
+  50% {
+    transform: rotate(18deg);
+  }
+}
+
+@keyframes pageFlip {
+  0%,
+  35% {
+    transform: scaleX(1);
+  }
+  65%,
+  100% {
+    transform: scaleX(-1);
+  }
+}
+
+@keyframes tapLeft {
+  from {
+    transform: rotate(-30deg);
+  }
+  to {
+    transform: rotate(-40deg);
+  }
+}
+
+@keyframes tapRight {
+  from {
+    transform: rotate(30deg);
+  }
+  to {
+    transform: rotate(40deg);
+  }
+}
+
+@keyframes scribble {
+  0%,
+  100% {
+    transform: rotate(40deg);
+  }
+  25% {
+    transform: rotate(47deg);
+  }
+  50% {
+    transform: rotate(38deg);
+  }
+  75% {
+    transform: rotate(46deg);
+  }
+}
+
+@keyframes wave {
+  from {
+    transform: rotate(-155deg);
+  }
+  to {
+    transform: rotate(-112deg);
+  }
+}
+
+@keyframes jump {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes climbRight {
+  0%,
+  100% {
+    transform: rotate(-160deg);
+  }
+  50% {
+    transform: rotate(-120deg);
+  }
+}
+
+@keyframes climbLeft {
+  0%,
+  100% {
+    transform: rotate(120deg);
+  }
+  50% {
+    transform: rotate(160deg);
+  }
+}
+
+@keyframes scratch {
+  from {
+    transform: rotate(160deg);
+  }
+  to {
+    transform: rotate(176deg);
+  }
+}
+
+@keyframes inspect {
+  from {
+    transform: rotate(128deg);
+  }
+  to {
+    transform: rotate(150deg);
+  }
+}
+
+@keyframes sip {
+  0%,
+  100% {
+    transform: rotate(38deg);
+  }
+  40%,
+  60% {
+    transform: rotate(150deg);
+  }
+}
+
+@keyframes stamp {
+  from {
+    transform: rotate(18deg);
+  }
+  to {
+    transform: rotate(58deg);
+  }
+}
+
+@keyframes tail {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(14deg);
+  }
+}
+
+@keyframes zzz {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  40% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes paw {
+  0%,
+  100% {
+    transform: translateX(-1.6px);
+  }
+  50% {
+    transform: translateX(1.6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .actor *,
+  .actor *::before,
+  .actor *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

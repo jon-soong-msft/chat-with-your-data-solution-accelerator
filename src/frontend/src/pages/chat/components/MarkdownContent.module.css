@@ -1,0 +1,38 @@
+/*
+ * Inline citation superscripts rendered by MarkdownContent for the
+ * `[K](#cite-K)` tokens emitted by parseAnswer.
+ */
+.citation {
+  font-size: 0.75em;
+  line-height: 0;
+  white-space: nowrap;
+}
+
+.citation a {
+  color: var(--colorBrandForegroundLink);
+  font-weight: var(--fontWeightSemibold);
+  text-decoration: none;
+}
+
+.citation a:hover,
+.citation a:focus-visible {
+  color: var(--colorBrandForegroundLinkHover);
+  text-decoration: underline;
+}
+
+.citation .citationButton {
+  color: var(--colorBrandForegroundLink);
+  font-weight: var(--fontWeightSemibold);
+  cursor: pointer;
+}
+
+.citation .citationButton:hover,
+.citation .citationButton:focus-visible {
+  color: var(--colorBrandForegroundLinkHover);
+  text-decoration: underline;
+}
+
+.citation span {
+  color: var(--colorNeutralForeground3);
+  cursor: help;
+}

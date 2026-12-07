@@ -1,0 +1,54 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.22/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.22",
+  "version": "1.0.0",
+  "id": "00000000-0000-0000-0000-000000000000",
+  "developer": {
+    "name": "CWYD Solution Accelerator",
+    "websiteUrl": "https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator",
+    "privacyUrl": "https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator/blob/main/SUPPORT.md",
+    "termsOfUseUrl": "https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator/blob/main/LICENSE.md"
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "name": {
+    "short": "Chat With Your Data",
+    "full": "Chat With Your Data"
+  },
+  "description": {
+    "short": "Grounded answers from your organization's documents.",
+    "full": "Ask questions about your organization's indexed documents. Answers are grounded by the Chat With Your Data backend (Azure AI Search / Foundry IQ) and cite the sources they used."
+  },
+  "accentColor": "#0F6CBD",
+  "copilotAgents": {
+    "customEngineAgents": [
+      {
+        "id": "00000000-0000-0000-0000-000000000000",
+        "type": "bot"
+      }
+    ]
+  },
+  "bots": [
+    {
+      "botId": "00000000-0000-0000-0000-000000000000",
+      "scopes": ["personal"],
+      "supportsFiles": false,
+      "isNotificationOnly": false,
+      "commandLists": [
+        {
+          "scopes": ["personal"],
+          "commands": [
+            {
+              "title": "/new",
+              "description": "Start a new conversation"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "permissions": ["identity"],
+  "validDomains": ["token.botframework.com"]
+}

@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
 import { resetRuntimeConfig } from "@/api/runtimeConfig";
+import { PERSONA } from "@/persona/persona";
 
 describe("App", () => {
   const originalFetch = globalThis.fetch;
@@ -26,6 +27,17 @@ describe("App", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: /CWYD v2/i }),
     ).toBeInTheDocument();
+  });
+
+  it("shows the persona's product name and subtitle in the header", () => {
+    render(<App />);
+    expect(
+      screen.getByRole("heading", { level: 1, name: PERSONA.branding.headerTitle }),
+    ).toBeInTheDocument();
+    if (PERSONA.branding.headerSubtitle !== "") {
+      expect(screen.getByText(PERSONA.branding.headerSubtitle)).toBeInTheDocument();
+    }
+    expect(screen.queryByText(/copilot/i)).toBeNull();
   });
 
   it("reports backend health when /api/health resolves", async () => {

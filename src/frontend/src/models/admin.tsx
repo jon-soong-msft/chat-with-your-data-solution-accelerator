@@ -3,6 +3,7 @@
  * `src/backend/models/admin.py`. Sanitized snapshot fields only --
  * no secrets cross the type boundary.
  */
+import type { IngestionStage } from "@/models/status";
 
 /**
  * First-party orchestrator registry keys. Mirrors the backend
@@ -32,6 +33,21 @@ export const LogLevel = {
   Error: "ERROR",
 } as const;
 export type LogLevel = (typeof LogLevel)[keyof typeof LogLevel];
+
+/**
+ * Whether the current user may use the admin console, as reported by
+ * the `GET /api/admin/status` probe: `Checking` while it is in flight,
+ * `Granted` on success, `Denied` when the backend answers 401 / 403 (not
+ * signed in, or no Admin app role), and `Unavailable` for any other
+ * failure (for example the backend is down).
+ */
+export const AdminAccess = {
+  Checking: "checking",
+  Granted: "granted",
+  Denied: "denied",
+  Unavailable: "unavailable",
+} as const;
+export type AdminAccess = (typeof AdminAccess)[keyof typeof AdminAccess];
 
 /**
  * Built-in Assistant Type presets offered by the admin Configuration
@@ -74,6 +90,8 @@ export interface AdminStatus {
   search_enabled: boolean;
   app_insights_enabled: boolean;
   cors_origins: string[];
+  /** Domains web search may ground on; empty when web search is off. */
+  web_search_allowed_domains: string[];
   version: string;
 }
 
@@ -117,6 +135,35 @@ export interface UploadResponse {
   blob_path: string;
   ingestion_job_id: string;
   queued: boolean;
+}
+
+/**
+ * One stored document and where it is in the ingestion pipeline.
+ * Mirrors `backend.models.admin.DocumentIngestionStatus`; every
+ * progress field is `null` for a blob the pipeline never stamped
+ * (`stage === null`).
+ */
+export interface DocumentIngestionStatus {
+  filename: string;
+  size_bytes: number | null;
+  last_modified: string | null;
+  stage: IngestionStage | null;
+  ingestion_job_id: string | null;
+  updated_at: string | null;
+  chunk_count: number | null;
+  attempt: number | null;
+  max_attempts: number | null;
+  failed_stage: IngestionStage | null;
+  error: string | null;
+}
+
+/**
+ * Response shape for `GET /api/admin/documents/status`, newest
+ * activity first. Mirrors `backend.models.admin.IngestionStatusResponse`.
+ */
+export interface IngestionStatusResponse {
+  documents: DocumentIngestionStatus[];
+  total: number;
 }
 
 /**
@@ -301,4 +348,61 @@ export interface AdminConfigPatch {
   post_answering_prompt?: string | null;
   post_answering_enabled?: boolean | null;
   post_answering_filter_message?: string | null;
+}
+
+/**
+ * Admin actions recorded in the admin audit log. Mirrors the backend
+ * `AdminAuditAction` StrEnum in `backend/core/types.py`; the values are
+ * the wire strings of `AdminActivityEntry.action`.
+ */
+export const AdminAuditAction = {
+  PatchConfig: "patch_config",
+  UploadDocument: "upload_document",
+  IngestUrl: "ingest_url",
+  ReprocessDocuments: "reprocess_documents",
+  DeleteDocument: "delete_document",
+} as const;
+export type AdminAuditAction =
+  (typeof AdminAuditAction)[keyof typeof AdminAuditAction];
+
+/** A runtime-config override value as it appears in a config change. */
+export type AdminConfigValue = string | number | boolean | null;
+
+/**
+ * One field a configuration change set or cleared. Mirrors
+ * `backend.models.admin.AdminConfigChange`; `null` means the field had
+ * no override (it tracked the deployed default).
+ */
+export interface AdminConfigChange {
+  field: string;
+  before: AdminConfigValue;
+  after: AdminConfigValue;
+}
+
+/**
+ * One admin action in the activity log. Mirrors
+ * `backend.models.admin.AdminActivityEntry`. `actor_name` is the
+ * admin's sign-in name, empty for entries recorded without one (fall
+ * back to the `actor` object id). Configuration changes list their
+ * fields in `changes`; document actions carry the receipt the admin
+ * received in `metadata`.
+ */
+export interface AdminActivityEntry {
+  id: string;
+  created_at: string;
+  actor: string;
+  actor_name: string;
+  action: AdminAuditAction;
+  target: string;
+  changes: AdminConfigChange[];
+  metadata: Record<string, unknown>;
+}
+
+/**
+ * Response shape for `GET /api/admin/activity`, newest first.
+ * Mirrors `backend.models.admin.AdminActivityResponse`.
+ */
+export interface AdminActivityResponse {
+  entries: AdminActivityEntry[];
+  total: number;
 }

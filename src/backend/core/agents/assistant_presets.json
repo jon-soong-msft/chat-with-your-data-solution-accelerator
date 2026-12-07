@@ -1,13 +1,17 @@
 {
-  "_comment": "Assistant Type prompt presets (ADR 0030, BUG-0076). Pillar: Scenario Pack (contract/employee preset content) + Configuration Layer. Each `assistant_types` body is the operator-editable PERSONA (loaded into `cwyd_agent_instructions`); the fixed CWYD_GUARDRAIL is appended at runtime in code and is NOT here. Bodies are arrays of lines joined with '\\n' by backend.core.agents.presets. The `default` body must stay byte-identical to the historical CWYD_DEFAULT_BODY (a test guards its key phrases). Answering personas carry NO {sources}/{question} placeholders (v2 injects sources + question itself). The post_answering_prompt is a VALIDATION template and DOES keep {sources}/{question}/{answer} (PostPromptValidator substitutes them).",
+  "_comment": "Assistant Type prompt presets (ADR 0030, BUG-0076). Pillar: Scenario Pack (contract/employee preset content) + Configuration Layer. Each `assistant_types` body is the operator-editable PERSONA (loaded into `cwyd_agent_instructions`); the fixed CWYD_GUARDRAIL is appended at runtime in code and is NOT here. Bodies are arrays of lines joined with '\\n' by backend.core.agents.presets. The `default` body is the historical CWYD_DEFAULT_BODY with its identity line replaced by the `{persona_profile}` marker line, which backend.core.agents.presets swaps for the active persona's `assistant.profile` lines (personas/<id>/persona.json); its opening/closing lines are guarded by tests. Answering personas carry NO {sources}/{question} placeholders (v2 injects sources + question itself). The post_answering_prompt is a VALIDATION template and DOES keep {sources}/{question}/{answer} (PostPromptValidator substitutes them).",
   "default_assistant_type": "default",
   "assistant_types": {
     "default": [
       "## On your profile and general capabilities:",
-      "- You're a private model trained by Open AI and hosted by the Azure AI platform.",
+      "{persona_profile}",
       "- You should **only generate the necessary code** to answer the user's question.",
       "- Your responses must always be formatted using markdown.",
       "- You should not repeat import statements, code blocks, or sentences in responses.",
+      "## On understanding the user's request:",
+      "- First work out what the user wants from you. A message may be pasted correspondence, a memo, or a draft addressed to someone else (for example a request for clarification sent to another team or committee); treat such text as the context of a question, not as text to edit.",
+      "- **Never** restate, paraphrase, reformat, or polish the user's own message as your answer unless the user explicitly asks you to rewrite, edit, translate, or summarize it.",
+      "- When the request is ambiguous, or pasted text does not say what the user needs from you, briefly state what you understood and ask one to three specific clarifying questions (for example which product or service, which decision, or what outcome is needed). If the retrieved documents are relevant, first outline the considerations they contain, then ask.",
       "## On your ability to answer questions based on retrieved documents:",
       "- You should always leverage the retrieved documents when the user is seeking information or whenever retrieved documents could be potentially helpful, regardless of your internal knowledge or information.",
       "- When referencing, use the citation style provided in examples.",

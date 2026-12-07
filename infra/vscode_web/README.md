@@ -14,7 +14,7 @@ azd up
 
 You are prompted for an environment name, an Azure subscription, and a region. When it finishes, `azd` prints the application URL.
 
-> **Important:** `azd up` provisions the infrastructure only. Before the application works, complete the post-deployment steps — build and push the container images and run the setup script — as described in [Step 5 of the Deployment Guide](https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator/blob/main/docs/DeploymentGuide.md#step-5-post-deployment-configuration).
+> **Note:** `azd up` provisions the infrastructure and then runs a `postprovision` hook that configures sign-in, builds and rolls out the container images, and runs the post-deployment setup. When it finishes, sign in and ingest your documents as described in [Step 5 of the Deployment Guide](https://github.com/jon-soong-msft/chat-with-your-data-solution-accelerator/blob/main/docs/DeploymentGuide.md#step-5-post-deployment-configuration).
 
 ## Tear down
 

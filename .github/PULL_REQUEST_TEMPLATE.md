@@ -27,15 +27,19 @@
 *  Get the code
 
 ```
-git clone [repo-address]
-cd [repo-name]
+git clone https://github.com/jon-soong-msft/chat-with-your-data-solution-accelerator.git
+cd chat-with-your-data-solution-accelerator
 git checkout [branch-name]
-npm install
+uv sync --group dev
+npm ci
 ```
 
 * Test the code
 <!-- Add steps to run the tests suite and/or manually test -->
 ```
+uv run pytest
+make lint
+npm test -- --run
 ```
 
 ## What to Check

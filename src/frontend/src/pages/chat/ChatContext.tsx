@@ -6,11 +6,16 @@
  *
  * Assistant messages carry a `reasoning: string[]` array (one entry per
  * `reasoning` SSE frame) and a transient `streaming` flag toggled while a
- * `streamChat()` iterator is in flight. The reducer has four streaming
- * actions (`append_answer`, `append_reasoning`, `finish_stream`,
- * `set_error`) that target a single message by id so `MessageInput` can
- * fold SSE events from `api/streamChat` into the live transcript without
- * juggling local state.
+ * `streamChat()` iterator is in flight. The reducer has streaming actions
+ * (`append_answer`, `append_reasoning`, `append_tool_call`,
+ * `set_trace_timing`, `finish_stream`, `set_error`,
+ * `mark_grounding_rejected`) that target a single message by id so
+ * `MessageInput` can fold SSE events from `api/streamChat` into the live
+ * transcript without juggling local state. `set_error` also keeps the
+ * error frame's machine-readable `code` when one is present.
+ * `submit_prompt` queues a prompt from outside the composer (the empty-state
+ * suggestion cards); `MessageInput` sends it and clears it via
+ * `consume_prompt`.
  */
 import {
   createContext,
@@ -20,7 +25,7 @@ import {
   type Dispatch,
   type ReactNode,
 } from "react";
-import type { ChatMessage, ChatState, Citation } from "@/models/chat";
+import type { ChatMessage, ChatState, Citation, ToolCall } from "@/models/chat";
 
 export const ChatActionType = {
   Add: "add",
@@ -28,13 +33,18 @@ export const ChatActionType = {
   AppendReasoning: "append_reasoning",
   SetReasoningPlaceholder: "set_reasoning_placeholder",
   AppendCitation: "append_citation",
+  AppendToolCall: "append_tool_call",
+  SetTraceTiming: "set_trace_timing",
   FinishStream: "finish_stream",
   SetError: "set_error",
+  MarkGroundingRejected: "mark_grounding_rejected",
   FocusCitation: "focus_citation",
   ShowCitation: "show_citation",
   CloseCitation: "close_citation",
   SetConversationId: "set_conversation_id",
   LoadConversation: "load_conversation",
+  SubmitPrompt: "submit_prompt",
+  ConsumePrompt: "consume_prompt",
   Reset: "reset",
 } as const;
 export type ChatActionType =
@@ -50,8 +60,17 @@ export type ChatAction =
       text: string;
     }
   | { type: typeof ChatActionType.AppendCitation; id: string; citation: Citation }
+  | { type: typeof ChatActionType.AppendToolCall; id: string; toolCall: ToolCall }
+  | {
+      type: typeof ChatActionType.SetTraceTiming;
+      id: string;
+      patch: Partial<
+        Pick<ChatMessage, "requestStartedAt" | "firstAnswerAt" | "finishedAt">
+      >;
+    }
   | { type: typeof ChatActionType.FinishStream; id: string }
-  | { type: typeof ChatActionType.SetError; id: string; error: string }
+  | { type: typeof ChatActionType.SetError; id: string; error: string; code?: string }
+  | { type: typeof ChatActionType.MarkGroundingRejected; id: string }
   | { type: typeof ChatActionType.FocusCitation; citationId: string | null }
   | { type: typeof ChatActionType.ShowCitation; citation: Citation }
   | { type: typeof ChatActionType.CloseCitation }
@@ -64,10 +83,13 @@ export type ChatAction =
       conversationId: string;
       messages: ChatMessage[];
     }
+  | { type: typeof ChatActionType.SubmitPrompt; prompt: string }
+  | { type: typeof ChatActionType.ConsumePrompt }
   | { type: typeof ChatActionType.Reset };
 
 export const initialChatState: ChatState = {
   messages: [],
+  pendingPrompt: null,
   conversationId: null,
   focusedCitationId: null,
   activeCitation: null,
@@ -116,6 +138,22 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         }
         return { ...m, citations: [...existing, action.citation] };
       });
+    case ChatActionType.AppendToolCall:
+      // No dedupe: unlike citations, each `tool` SSE frame is a
+      // discrete, one-shot tool invocation (not a repeated chunk of
+      // the same source), so every frame is a distinct trace entry.
+      return mapMessage(state, action.id, (m) => ({
+        ...m,
+        toolCalls: [...(m.toolCalls ?? []), action.toolCall],
+      }));
+    case ChatActionType.SetTraceTiming:
+      // Shallow-merges the patch so `firstAnswerAt` and `finishedAt`
+      // can be set independently (different points in the stream
+      // lifecycle) without clobbering each other.
+      return mapMessage(state, action.id, (m) => ({
+        ...m,
+        ...action.patch,
+      }));
     case ChatActionType.FinishStream:
       return mapMessage(state, action.id, (m) => ({ ...m, streaming: false }));
     case ChatActionType.SetError:
@@ -123,7 +161,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...m,
         streaming: false,
         error: action.error,
+        ...(action.code !== undefined ? { errorCode: action.code } : {}),
       }));
+    case ChatActionType.MarkGroundingRejected:
+      return mapMessage(state, action.id, (m) => ({ ...m, groundingRejected: true }));
     case ChatActionType.FocusCitation:
       // No-op when the focus value is already the active one. Keeps
       // reference equality stable for downstream useEffect deps so
@@ -150,6 +191,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         conversationId: action.conversationId,
         messages: action.messages,
       };
+    case ChatActionType.SubmitPrompt:
+      return { ...state, pendingPrompt: action.prompt };
+    case ChatActionType.ConsumePrompt:
+      if (state.pendingPrompt === null) return state;
+      return { ...state, pendingPrompt: null };
     case ChatActionType.Reset:
       return initialChatState;
   }

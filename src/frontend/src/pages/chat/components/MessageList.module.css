@@ -5,6 +5,7 @@
  */
 
 .empty {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -15,9 +16,29 @@
   padding: var(--spacingVerticalXXXL) var(--spacingHorizontalL);
 }
 
-.emptyIcon {
-  color: var(--colorBrandForeground1);
-  opacity: 0.85;
+.emptyLogo {
+  width: 360px;
+  height: 360px;
+  object-fit: contain;
+  border-radius: 50%;
+  background-color: #ffffff;
+  box-shadow: var(--shadow8);
+}
+
+/* Narrow hosts (the Office view's chat drawer, phones) get a smaller hero. */
+@container (max-width: 520px) {
+  .emptyLogo {
+    width: 140px;
+    height: 140px;
+  }
+}
+
+/* So do short hosts sized as containers (the Office view's stacked drawer). */
+@container (max-height: 560px) {
+  .emptyLogo {
+    width: 140px;
+    height: 140px;
+  }
 }
 
 .emptyText {
@@ -25,6 +46,13 @@
   font-size: var(--fontSizeBase500);
   font-weight: var(--fontWeightSemibold);
   color: var(--colorNeutralForeground1);
+}
+
+.emptySubtext {
+  margin: 0;
+  max-width: 420px;
+  font-size: var(--fontSizeBase300);
+  color: var(--colorNeutralForeground3);
 }
 
 .list {

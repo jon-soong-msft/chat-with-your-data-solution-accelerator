@@ -2,7 +2,7 @@
  * Tests for FluentThemeBridge: verifies it (1) actually mounts a
  * Fluent v9 `<FluentProvider>` around its children (which carries a
  * `fui-FluentProvider*` className from Fluent's griffel runtime) and
- * (2) flips the `theme` prop from `teamsLightTheme` → `teamsDarkTheme`
+ * (2) flips the `theme` prop from `brandLightTheme` → `brandDarkTheme`
  * when our own `<ThemeProvider>` toggles light → dark.
  *
  * The second test mocks `@fluentui/react-components` so we can assert
@@ -32,7 +32,10 @@ describe("FluentThemeBridge -- DOM mounting", () => {
     vi.unmock("@fluentui/react-components");
   });
 
-  it("wraps children in a Fluent v9 FluentProvider DOM node", async () => {
+  // The first test in this file pays the cold import of the full
+  // `@fluentui/react-components` barrel, which can exceed vitest's 5s
+  // default on slower machines; later tests reuse the cached module.
+  it("wraps children in a Fluent v9 FluentProvider DOM node", { timeout: 30_000 }, async () => {
     const { ThemeProvider } = await import("@/theme/themeContext");
     const { FluentThemeBridge } = await import(
       "@/theme/FluentThemeBridge"
@@ -126,10 +129,12 @@ describe("FluentThemeBridge -- theme flip", () => {
           return <div data-testid="mocked-fluent-provider">{children}</div>;
         },
         Toaster: () => <div data-testid="mocked-toaster" />,
-        teamsLightTheme: { __id: "teamsLightTheme" },
-        teamsDarkTheme: { __id: "teamsDarkTheme" },
       };
     });
+    vi.doMock("@/theme/brandTheme", () => ({
+      brandLightTheme: { __id: "brandLightTheme" },
+      brandDarkTheme: { __id: "brandDarkTheme" },
+    }));
 
     const { Theme, ThemeProvider, useTheme } = await import(
       "@/theme/themeContext"
@@ -162,14 +167,14 @@ describe("FluentThemeBridge -- theme flip", () => {
     // Initial light render -- last theme prop captured should be the
     // light-theme sentinel from our mock.
     const initialTheme = themeProps.at(-1) as { __id?: string } | undefined;
-    expect(initialTheme?.__id).toBe("teamsLightTheme");
+    expect(initialTheme?.__id).toBe("brandLightTheme");
 
     act(() => {
       screen.getByTestId("flip-to-dark").click();
     });
 
     const flippedTheme = themeProps.at(-1) as { __id?: string } | undefined;
-    expect(flippedTheme?.__id).toBe("teamsDarkTheme");
+    expect(flippedTheme?.__id).toBe("brandDarkTheme");
   });
 });
 
@@ -206,10 +211,12 @@ describe("FluentThemeBridge -- Toaster mount", () => {
           toasterProps.push(props);
           return <div data-testid="mocked-toaster" />;
         },
-        teamsLightTheme: { __id: "teamsLightTheme" },
-        teamsDarkTheme: { __id: "teamsDarkTheme" },
       };
     });
+    vi.doMock("@/theme/brandTheme", () => ({
+      brandLightTheme: { __id: "brandLightTheme" },
+      brandDarkTheme: { __id: "brandDarkTheme" },
+    }));
 
     const { ThemeProvider } = await import("@/theme/themeContext");
     const { FluentThemeBridge, TOASTER_ID } = await import(

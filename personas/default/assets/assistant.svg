@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" role="img" aria-label="Knowledge assistant">
+  <defs>
+    <linearGradient id="head" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7F85F5"/>
+      <stop offset="1" stop-color="#5B5FC7"/>
+    </linearGradient>
+  </defs>
+  <circle cx="80" cy="80" r="76" fill="#E8EBFA"/>
+  <line x1="80" y1="24" x2="80" y2="40" stroke="#444791" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="80" cy="21" r="7" fill="#D9AE45"/>
+  <rect x="24" y="62" width="12" height="26" rx="6" fill="#444791"/>
+  <rect x="124" y="62" width="12" height="26" rx="6" fill="#444791"/>
+  <rect x="34" y="40" width="92" height="72" rx="24" fill="url(#head)"/>
+  <rect x="46" y="54" width="68" height="42" rx="16" fill="#FFFFFF"/>
+  <circle cx="64" cy="72" r="7" fill="#2B2B40"/>
+  <circle cx="96" cy="72" r="7" fill="#2B2B40"/>
+  <circle cx="66.5" cy="69.5" r="2.2" fill="#FFFFFF"/>
+  <circle cx="98.5" cy="69.5" r="2.2" fill="#FFFFFF"/>
+  <path d="M70 84q10 7 20 0" stroke="#2B2B40" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+  <path d="M48 140a32 24 0 0 1 64 0z" fill="#444791"/>
+  <rect x="68" y="110" width="24" height="12" rx="4" fill="#3D3E78"/>
+  <circle cx="80" cy="132" r="5" fill="#D9AE45"/>
+</svg>

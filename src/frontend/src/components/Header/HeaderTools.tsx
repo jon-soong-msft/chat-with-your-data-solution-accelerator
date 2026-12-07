@@ -6,7 +6,15 @@
  *                      the caller reports adminAvailable === true)
  *   - history toggle  (delegates to onToggleHistory; aria-pressed
  *                      mirrors historyOpen)
+ *   - office toggle   (delegates to onToggleOfficeView; aria-pressed
+ *                      mirrors officeView; only rendered when the caller
+ *                      supplies onToggleOfficeView)
  *   - theme toggle    (delegates to ThemeProvider via useTheme())
+ *   - account avatar  (plain when `userInfo` is null -- Guest / Easy Auth
+ *                      disabled; a <Menu> with a "Sign out" item once a
+ *                      real principal is resolved, since there is only
+ *                      something to sign out of once Easy Auth signed
+ *                      someone in)
  *
  * Uses Fluent v9 <Toolbar> + <ToolbarButton> + <ToolbarToggleButton>
  * (mirrors the reference architecture's header tools): the toggle button natively manages
@@ -20,19 +28,28 @@
  */
 import {
   Avatar,
+  Menu,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
   Toolbar,
   ToolbarButton,
   ToolbarToggleButton,
 } from "@fluentui/react-components";
 import {
   Add20Regular,
+  BuildingPeople20Regular,
   History20Regular,
+  SignOut20Regular,
   Settings20Regular,
   WeatherMoon20Regular,
   WeatherSunny20Regular,
 } from "@fluentui/react-icons";
 import { type JSX } from "react";
+import { signOut } from "@/api/auth";
 import type { UserInfo } from "@/models/auth";
+import { PERSONA } from "@/persona/persona";
 import { Theme, useTheme } from "@/theme/themeContext";
 import styles from "./Header.module.css";
 import { resolveDisplayName, userInitials } from "./userIdentity";
@@ -44,6 +61,9 @@ export interface HeaderToolsProps {
   adminAvailable?: boolean | null;
   onOpenAdmin?: () => void;
   userInfo?: UserInfo | null;
+  /** The chat page shows the office view. */
+  officeView?: boolean;
+  onToggleOfficeView?: () => void;
 }
 
 export function HeaderTools({
@@ -53,6 +73,8 @@ export function HeaderTools({
   adminAvailable,
   onOpenAdmin,
   userInfo,
+  officeView = false,
+  onToggleOfficeView,
 }: HeaderToolsProps): JSX.Element {
   const { theme, toggleTheme } = useTheme();
   const displayName = resolveDisplayName(userInfo);
@@ -60,6 +82,10 @@ export function HeaderTools({
     theme === Theme.Light ? Theme.Dark : Theme.Light;
   const themeIcon =
     theme === Theme.Light ? <WeatherMoon20Regular /> : <WeatherSunny20Regular />;
+  const checked = [
+    ...(historyOpen ? ["history"] : []),
+    ...(officeView ? ["office"] : []),
+  ];
 
   return (
     <Toolbar
@@ -69,7 +95,7 @@ export function HeaderTools({
       // Fluent v9 <Toolbar> owns toggle-button checked state via its
       // `checkedValues` map (keyed by `name`); individual
       // <ToolbarToggleButton> instances do not accept a `checked` prop.
-      checkedValues={{ "header-actions": historyOpen ? ["history"] : [] }}
+      checkedValues={{ "header-actions": checked }}
     >
       <ToolbarButton
         appearance="subtle"
@@ -100,6 +126,18 @@ export function HeaderTools({
         icon={<History20Regular />}
         onClick={onToggleHistory}
       />
+      {onToggleOfficeView !== undefined && (
+        <ToolbarToggleButton
+          appearance="subtle"
+          aria-label="Office view"
+          title={officeView ? "Back to the classic chat" : `Visit ${PERSONA.assistant.name}'s office`}
+          data-testid="header-office-view"
+          name="header-actions"
+          value="office"
+          icon={<BuildingPeople20Regular />}
+          onClick={onToggleOfficeView}
+        />
+      )}
       <ToolbarButton
         appearance="subtle"
         aria-label={`Switch to ${nextTheme} mode`}
@@ -107,15 +145,43 @@ export function HeaderTools({
         icon={themeIcon}
         onClick={toggleTheme}
       />
-      <Avatar
-        shape="circular"
-        color="neutral"
-        name={displayName}
-        initials={userInitials(displayName)}
-        size={28}
-        title={displayName}
-        data-testid="header-user-avatar"
-      />
+      {userInfo ? (
+        <Menu>
+          <MenuTrigger>
+            <Avatar
+              shape="circular"
+              color="neutral"
+              name={displayName}
+              initials={userInitials(displayName)}
+              size={28}
+              title={displayName}
+              aria-label={`Account menu for ${displayName}`}
+              data-testid="header-user-avatar"
+            />
+          </MenuTrigger>
+          <MenuPopover>
+            <MenuList>
+              <MenuItem
+                icon={<SignOut20Regular />}
+                onClick={signOut}
+                data-testid="header-sign-out"
+              >
+                Sign out
+              </MenuItem>
+            </MenuList>
+          </MenuPopover>
+        </Menu>
+      ) : (
+        <Avatar
+          shape="circular"
+          color="neutral"
+          name={displayName}
+          initials={userInitials(displayName)}
+          size={28}
+          title={displayName}
+          data-testid="header-user-avatar"
+        />
+      )}
     </Toolbar>
   );
 }

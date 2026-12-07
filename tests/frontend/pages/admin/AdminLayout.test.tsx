@@ -27,6 +27,10 @@ function renderAt(path: string) {
                 path="config"
                 element={<div data-testid="config-child">Config</div>}
               />
+              <Route
+                path="activity"
+                element={<div data-testid="activity-child">Activity</div>}
+              />
             </Route>
             <Route
               path="/"
@@ -45,6 +49,9 @@ describe("AdminLayout", () => {
     expect(screen.getByTestId("admin-subnav-ingest")).toBeInTheDocument();
     expect(screen.getByTestId("admin-subnav-delete")).toBeInTheDocument();
     expect(screen.getByTestId("admin-subnav-config")).toBeInTheDocument();
+    expect(screen.getByTestId("admin-subnav-activity")).toHaveTextContent(
+      "Activity log",
+    );
     // Regression guard: the standalone Prompt editor page was folded
     // into Configuration, so its sub-nav link no longer renders.
     expect(screen.queryByTestId("admin-subnav-prompt")).not.toBeInTheDocument();
@@ -72,6 +79,8 @@ describe("AdminLayout", () => {
     fireEvent.click(screen.getByTestId("admin-subnav-config"));
     expect(screen.getByTestId("config-child")).toBeInTheDocument();
     expect(screen.queryByTestId("ingest-child")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("admin-subnav-activity"));
+    expect(screen.getByTestId("activity-child")).toBeInTheDocument();
   });
 
   it("labels the back-home button 'Back to CWYD'", () => {

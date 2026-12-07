@@ -9,7 +9,8 @@
  * content column beside the avatar -- so the avatar lines up on the same
  * horizontal line as the column's first item (the reasoning panel while
  * streaming, else the answer) -- and that column stacks the answer bubble,
- * a static "AI-generated content may be incorrect" disclaimer under any
+ * a static "AI-generated response. Please verify against the cited sources
+ * before use." disclaimer under any
  * finished answer, plus the SSE-derived decorations:
  *   - `streaming === true` OR non-empty `reasoning?: string[]` → a
  *     <details> reasoning panel. While streaming the panel is forced
@@ -25,21 +26,38 @@
  *     the reasoning body are then normalized to `^N^` superscript tokens
  *     by `superscriptReasoningCitations` and rendered via `enableSupersub`,
  *     so the panel shows the same tiny superscript numbers as the answer.
+ *   - `[docN]` markers in the answer → inline superscript `[K]` buttons
+ *     (via `parseAnswer` + `MarkdownContent`) that open the source
+ *     detail side panel for the cited source, with the document title
+ *     on hover.
  *   - referenced `Citation[]` (finished messages only) → a
  *     `<CitationPanel>` reference block under the answer, showing the
  *     renumbered subset that `parseAnswer` cited so the chip numbers
- *     match the answer's `[docN]` superscripts (falling back to the
- *     full list when the answer has no inline markers). Hidden while
- *     the message is still streaming so the block doesn't churn as
- *     new sources arrive.
+ *     match the inline `[K]` links (falling back to the full list when
+ *     the answer has no inline markers). Clicking a chip opens the
+ *     source detail side panel. Hidden while the message is still
+ *     streaming so
+ *     the block doesn't churn as new sources arrive.
+ *   - collected `ToolCall[]` → a `<ToolTracePanel>` "Show traces"
+ *     trigger between the reasoning panel and the answer bubble.
+ *     Clicking it opens a dialog with an animated swim-lane timeline
+ *     (Thinking / each tool call / Generating answer) plus the
+ *     end-to-end latency; the trigger shows a pulsing "live"
+ *     indicator while `streaming === true` and an already-open dialog
+ *     keeps animating as new frames land.
  *   - `error?: string`                   → dispatched as a Fluent v9
  *     error-intent Toast (the app-wide `<Toaster>` is mounted by
  *     `<FluentThemeBridge>`). A per-component `Set<"<id>::<err>">`
  *     ref dedupes so identical SSE error frames or React Strict
  *     Mode double-invocation surface only one toast per failure.
  * Both decorations are skipped when neither field applies.
+ *
+ * The empty state shows the persona's hero picture, greeting and tagline
+ * (`PERSONA.chat`) plus a "Try these next" grid of `<SuggestionCards>`;
+ * clicking a card queues it via `submit_prompt` for `<MessageInput>` to
+ * send.
  */
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   Toast,
   ToastBody,
@@ -48,15 +66,18 @@ import {
 } from "@fluentui/react-components";
 import {
   Bot20Regular,
-  Chat48Regular,
   Person20Regular,
 } from "@fluentui/react-icons";
 import { ChatActionType, useChat } from "@/pages/chat/ChatContext";
+import type { Citation } from "@/models/chat";
+import { PERSONA } from "@/persona/persona";
 import { TOASTER_ID } from "@/theme/FluentThemeBridge";
 import { MarkdownContent } from "./MarkdownContent";
 import { parseAnswer } from "./parseAnswer";
 import { formatReasoning, superscriptReasoningCitations } from "./reasoningText";
 import { CitationPanel } from "./CitationPanel/CitationPanel";
+import { ToolTracePanel } from "./ToolTracePanel/ToolTracePanel";
+import { SuggestionCards } from "./SuggestionCards";
 import styles from "./MessageList.module.css";
 
 export function MessageList() {
@@ -71,6 +92,14 @@ export function MessageList() {
   // ref (not state) is right here: the dedupe set is internal
   // bookkeeping that must not trigger a re-render when it grows.
   const seenErrorsRef = useRef<Set<string>>(new Set());
+  // Shared by the inline `[K]` superscripts and the reference chips so
+  // both open the source detail side panel.
+  const showCitation = useCallback(
+    (citation: Citation) => {
+      dispatch({ type: ChatActionType.ShowCitation, citation });
+    },
+    [dispatch],
+  );
 
   useEffect(() => {
     for (const m of state.messages) {
@@ -101,15 +130,28 @@ export function MessageList() {
   }, [state.messages.length, lastContentLen]);
 
   if (state.messages.length === 0) {
+    const { heroImage, heroImageAlt, emptyStateTitle, emptyStateSubtitle } = PERSONA.chat;
     return (
       <div className={styles.empty}>
-        <Chat48Regular
-          aria-hidden="true"
-          className={styles.emptyIcon ?? ""}
-        />
+        {heroImage !== "" && (
+          <img
+            src={heroImage}
+            alt={heroImageAlt}
+            className={styles.emptyLogo}
+            data-testid="message-list-empty-logo"
+          />
+        )}
         <p data-testid="message-list-empty" className={styles.emptyText}>
-          Start a conversation
+          {emptyStateTitle}
         </p>
+        {emptyStateSubtitle !== "" && (
+          <p className={styles.emptySubtext}>{emptyStateSubtitle}</p>
+        )}
+        <SuggestionCards
+          onSelect={(question) => {
+            dispatch({ type: ChatActionType.SubmitPrompt, prompt: question });
+          }}
+        />
       </div>
     );
   }
@@ -118,11 +160,12 @@ export function MessageList() {
     <>
       <ol data-testid="message-list" className={styles.list}>
       {state.messages.map((m) => {
-        // The answer bubble renders the renumbered `[docN]` superscripts
-        // from parseAnswer, so the reference block must show the same
-        // referenced subset in the same order for the chip numbers to
-        // line up. When the answer carries no inline markers, fall back
-        // to the full citation list so sourced-but-unmarked answers
+        // The answer bubble renders each `[docN]` marker as an inline
+        // superscript link to its source document, renumbered by
+        // parseAnswer. The reference block shows the same renumbered
+        // subset in the same order so its chip numbers match the inline
+        // `[K]` links. When the answer carries no inline markers, fall
+        // back to the full citation list so sourced-but-unmarked answers
         // still surface their references.
         const parsed = parseAnswer(m.content, m.citations);
         const referencedCitations =
@@ -184,29 +227,28 @@ export function MessageList() {
                       />
                     </details>
                   )}
+                  {m.toolCalls !== undefined && m.toolCalls.length > 0 && (
+                    <ToolTracePanel message={m} />
+                  )}
                   <MarkdownContent
                     className={styles.bubble}
                     content={parsed.markdownText}
-                    enableSupersub
+                    citations={parsed.citations}
+                    onCitationClick={showCitation}
                   />
                   {m.streaming !== true && m.content.length > 0 && (
                     <p
                       data-testid={`answer-disclaimer-${m.id}`}
                       className={styles.disclaimer}
                     >
-                      AI-generated content may be incorrect
+                      AI-generated response. Please verify against the cited sources before use.
                     </p>
                   )}
                   {m.streaming !== true && referencedCitations.length > 0 && (
                     <CitationPanel
                       messageId={m.id}
                       citations={referencedCitations}
-                      onSelectCitation={(citation) => {
-                        dispatch({
-                          type: ChatActionType.ShowCitation,
-                          citation,
-                        });
-                      }}
+                      onSelectCitation={showCitation}
                     />
                   )}
                 </div>

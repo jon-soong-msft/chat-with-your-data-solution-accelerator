@@ -9,9 +9,11 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { DeleteData } from "@/pages/admin/DeleteData/DeleteData";
 import {
   deleteDocument,
+  getAdminStatus,
   listDocuments,
 } from "@/api/admin";
 import type {
+  AdminStatus,
   DeleteDocumentResponse,
   ListDocumentsResponse,
   SourceListing,
@@ -20,10 +22,29 @@ import type {
 vi.mock("@/api/admin", () => ({
   listDocuments: vi.fn(),
   deleteDocument: vi.fn(),
+  getAdminStatus: vi.fn(),
 }));
 
 const listMock = vi.mocked(listDocuments);
 const deleteMock = vi.mocked(deleteDocument);
+const statusMock = vi.mocked(getAdminStatus);
+
+function statusFixture(domains: string[]): AdminStatus {
+  return {
+    orchestrator_name: "agent_framework",
+    db_type: "cosmosdb",
+    index_store: "AzureSearch",
+    environment: "production",
+    foundry_project_endpoint_host: "fdy.example.com",
+    gpt_deployment: "gpt-5",
+    embedding_deployment: "text-embedding-3-small",
+    search_enabled: true,
+    app_insights_enabled: true,
+    cors_origins: [],
+    web_search_allowed_domains: domains,
+    version: "2.0.0",
+  };
+}
 
 const ALPHA: SourceListing = {
   source: "alpha.pdf",
@@ -53,10 +74,59 @@ const DELETE_FIXTURE: DeleteDocumentResponse = {
 beforeEach(() => {
   listMock.mockReset();
   deleteMock.mockReset();
+  statusMock.mockReset();
+  statusMock.mockResolvedValue(statusFixture([]));
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("DeleteData -- web search sources", () => {
+  it("lists every allowed domain as a link to the site", async () => {
+    listMock.mockResolvedValueOnce(LIST_FIXTURE);
+    statusMock.mockResolvedValueOnce(
+      statusFixture(["learn.microsoft.com", "example.org"]),
+    );
+    render(<DeleteData />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("web-search-domains")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("heading", { name: /web search sources/i }),
+    ).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "learn.microsoft.com" });
+    expect(link).toHaveAttribute("href", "https://learn.microsoft.com");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(
+      screen.getByTestId("web-search-domain-example.org"),
+    ).toBeInTheDocument();
+  });
+
+  it("says web search is off when no domains are configured", async () => {
+    listMock.mockResolvedValueOnce(LIST_FIXTURE);
+    render(<DeleteData />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("web-search-disabled")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("web-search-domains")).toBeNull();
+  });
+
+  it("shows an error without blocking the source table when status fails", async () => {
+    listMock.mockResolvedValueOnce(LIST_FIXTURE);
+    statusMock.mockReset();
+    statusMock.mockRejectedValueOnce(new Error("status down"));
+    render(<DeleteData />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("web-search-error")).toHaveTextContent(
+        "status down",
+      );
+    });
+    expect(screen.getByTestId("source-table")).toBeInTheDocument();
+  });
 });
 
 describe("DeleteData -- page shell", () => {

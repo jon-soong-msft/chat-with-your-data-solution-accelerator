@@ -58,3 +58,24 @@ export const RowDeleteStatus = {
 } as const;
 export type RowDeleteStatus =
   (typeof RowDeleteStatus)[keyof typeof RowDeleteStatus];
+
+/**
+ * Where a stored document is in the ingestion pipeline. Mirrors the
+ * Python `functions.core.ingestion_status.IngestionStage` StrEnum.
+ * `Downloading` = a worker picked it up and is fetching the blob;
+ * `Empty` = no extractable text; `Failed` may still be retried by the
+ * queue while `attempt < max_attempts`.
+ */
+export const IngestionStage = {
+  Queued: "queued",
+  Downloading: "downloading",
+  Extracting: "extracting",
+  Chunking: "chunking",
+  Embedding: "embedding",
+  Indexing: "indexing",
+  Indexed: "indexed",
+  Empty: "empty",
+  Failed: "failed",
+} as const;
+export type IngestionStage =
+  (typeof IngestionStage)[keyof typeof IngestionStage];

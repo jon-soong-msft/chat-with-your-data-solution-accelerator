@@ -8,14 +8,23 @@ data file (non-negotiable safety stays in code).
 Prompt bodies are authored as arrays of lines in the JSON for readability and
 joined with ``\\n`` here. The ``default`` persona is the single source of the
 historical ``CWYD_DEFAULT_BODY``; ``definitions.py`` re-exports it from here.
+A body line that is exactly ``{persona_profile}`` is replaced by the active
+persona package's ``assistant.profile`` lines (see :mod:`backend.core.persona`),
+so the assistant's name and identity come from ``personas/<id>/persona.json``.
 """
 
+from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.core.persona import active_persona
+
 _PRESETS_PATH = Path(__file__).with_name("assistant_presets.json")
+
+#: Body line replaced by the active persona's ``assistant.profile`` lines.
+PERSONA_PROFILE_MARKER = "{persona_profile}"
 
 
 class AssistantType(StrEnum):
@@ -58,6 +67,18 @@ def _text(value: list[str] | str) -> str:
     return value
 
 
+def _with_profile(value: list[str] | str, profile: Sequence[str]) -> str:
+    """Join a persona body, swapping the profile marker line for ``profile``."""
+    lines = value if isinstance(value, list) else value.split("\n")
+    spliced: list[str] = []
+    for line in lines:
+        if line.strip() == PERSONA_PROFILE_MARKER:
+            spliced.extend(profile)
+        else:
+            spliced.append(line)
+    return "\n".join(spliced)
+
+
 def _load() -> _PresetsFile:
     """Read + validate the presets JSON (loud on any malformation)."""
     with _PRESETS_PATH.open(encoding="utf-8") as handle:
@@ -66,9 +87,13 @@ def _load() -> _PresetsFile:
 
 _FILE = _load()
 
+#: The active persona's identity lines, spliced in at the profile marker.
+PERSONA_PROFILE: tuple[str, ...] = active_persona().persona.assistant.profile
+
 #: ``{AssistantType: persona body}`` for every selectable type (guardrail-free).
 ASSISTANT_PRESETS: dict[AssistantType, str] = {
-    member: _text(_FILE.assistant_types[member.value]) for member in AssistantType
+    member: _with_profile(_FILE.assistant_types[member.value], PERSONA_PROFILE)
+    for member in AssistantType
 }
 
 #: The type selected when no override is saved (matches v1's initial config).

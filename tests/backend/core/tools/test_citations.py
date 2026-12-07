@@ -353,6 +353,71 @@ def test_normalize_kb_citations_preserves_title_url_snippet_and_score() -> None:
     assert c.score == 0.87
 
 
+_WEB_URL = (
+    "https://learn.microsoft.com/en-us/azure/ai-services/policy?utm_source=openai"
+)
+
+
+def _web_citation(url: str, regions: list[dict[str, object]]) -> Citation:
+    return Citation(
+        id=url,
+        title="Leave Policy Overview",
+        url=url,
+        metadata={"source_id": url, "annotated_regions": regions},
+    )
+
+
+def test_normalize_kb_citations_rewrites_web_link_span_to_doc_marker() -> None:
+    link = f"([learn.microsoft.com]({_WEB_URL}))"
+    answer = f"Flu shots remain free {link}."
+    normalized, result = normalize_kb_citations(
+        answer, [_web_citation(_WEB_URL, [_span(answer, link)])]
+    )
+    assert normalized == "Flu shots remain free [doc1]."
+    assert [c.id for c in result] == ["[doc1]"]
+    assert result[0].url == _WEB_URL
+
+
+def test_normalize_kb_citations_rewrites_web_link_by_url_when_offsets_drift() -> None:
+    link = f"[learn.microsoft.com]({_WEB_URL})"
+    answer = f"Intro. Flu shots remain free ({link}) and more ({link})."
+    # Region points at "Intro" (offset drift), so only the URL fallback applies.
+    citation = _web_citation(
+        _WEB_URL, [{"type": "text_span", "start_index": 0, "end_index": 5}]
+    )
+    normalized, _result = normalize_kb_citations(answer, [citation])
+    assert normalized == "Intro. Flu shots remain free [doc1] and more [doc1]."
+
+
+def test_normalize_kb_citations_leaves_unrelated_markdown_links_alone() -> None:
+    other = "[Contoso](https://www.contoso.com/)"
+    answer = f"See {other} for branches."
+    normalized, _result = normalize_kb_citations(answer, [_web_citation(_WEB_URL, [])])
+    assert normalized == answer
+
+
+def test_normalize_kb_citations_numbers_from_start_offset() -> None:
+    link = f"([learn.microsoft.com]({_WEB_URL}))"
+    answer = f"Per the guidance {link}."
+    normalized, result = normalize_kb_citations(
+        answer, [_web_citation(_WEB_URL, [_span(answer, link)])], start=3
+    )
+    assert normalized == "Per the guidance [doc3]."
+    assert [c.id for c in result] == ["[doc3]"]
+
+
+def test_normalize_kb_citations_mixes_kb_marker_and_web_link() -> None:
+    link = f"([learn.microsoft.com]({_WEB_URL}))"
+    answer = f"Plan A is covered{_MARKER_A}. Flu shots are free {link}."
+    citations = [
+        _kb_citation("mcp://searchindex/aaa", [_span(answer, _MARKER_A)]),
+        _web_citation(_WEB_URL, [_span(answer, link)]),
+    ]
+    normalized, result = normalize_kb_citations(answer, citations)
+    assert normalized == "Plan A is covered[doc1]. Flu shots are free [doc2]."
+    assert [c.id for c in result] == ["[doc1]", "[doc2]"]
+
+
 # ---------------------------------------------------------------------------
 # strip_kb_markers -- drop native 【N:M†source】 markers from free text
 # (reasoning channel has no [docN] rendering)

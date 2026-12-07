@@ -1,0 +1,78 @@
+/*
+ * ToolTracePanel styling -- the "Show traces" trigger button that
+ * opens the trace dialog. The dialog's own swim-lane content is
+ * styled in `TraceTimeline.module.css`. All colors and spacing come
+ * from Fluent v9 design tokens served by `<FluentProvider>`.
+ */
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacingHorizontalXS);
+  align-self: flex-start;
+  margin: var(--spacingVerticalXS) 0 0;
+  padding: var(--spacingVerticalXXS) var(--spacingHorizontalXS);
+  border: none;
+  border-radius: var(--borderRadiusSmall);
+  background: transparent;
+  color: var(--colorBrandForegroundLink);
+  font-family: inherit;
+  font-size: var(--fontSizeBase200);
+  font-weight: var(--fontWeightSemibold);
+  cursor: pointer;
+}
+
+.toggle:hover {
+  color: var(--colorBrandForegroundLinkHover);
+  background: var(--colorSubtleBackgroundHover);
+}
+
+.toggleLabel {
+  line-height: var(--lineHeightBase200);
+}
+
+/* Pulsing "live" indicator next to the toggle label while the owning
+ * message is still streaming -- same bouncing-dot language as the
+ * reasoning panel's "Thinking" indicator (MessageList.module.css
+ * `.thinkingDots` / `@keyframes cwydThink`), kept local here since
+ * CSS Modules don't share rules across files. */
+.liveDots {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+  margin-left: 2px;
+}
+
+.liveDots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.3;
+  animation: cwydTraceLive 1.2s ease-in-out infinite;
+}
+
+.liveDots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.liveDots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes cwydTraceLive {
+  0%, 80%, 100% { opacity: 0.3; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
+}
+
+/* End-to-end latency badge shown in the dialog title's action slot. */
+.totalDuration {
+  padding: 0 var(--spacingHorizontalS);
+  border-radius: var(--borderRadiusSmall);
+  background: var(--colorNeutralBackground3);
+  color: var(--colorNeutralForeground3);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fontSizeBase200);
+  font-weight: var(--fontWeightSemibold);
+  white-space: nowrap;
+}

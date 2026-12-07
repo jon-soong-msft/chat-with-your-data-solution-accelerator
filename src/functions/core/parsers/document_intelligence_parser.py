@@ -21,6 +21,14 @@ internally, so the client just receives ``FoundrySettings.services_endpoint``
 normalised to one trailing slash. Auth is UAMI bearer for
 ``AadScope.COGNITIVE_SERVICES`` per Hard Rule #2 (no keys, no Key Vault).
 
+Upload path -- the blob buffer is handed to ``begin_analyze_document`` as
+a raw ``application/octet-stream`` body rather than wrapped in an
+``AnalyzeDocumentRequest``. See ``_ANALYZE_CONTENT_TYPE`` for why: the
+wrapper's ``bytes_source`` is a ``format="base64"`` field, so it costs a
+base64 copy plus a JSON copy plus a UTF-8 copy of the entire document
+before the request is sent. That amplification (~5.7x measured) is what
+OOM-killed ingestion on large scanned PDFs.
+
 Chunking strategy -- paginated formats (PDF, images) emit one ``Chunk``
 per Document Intelligence page, joining ``page.lines[*].content`` with
 ``\n``. Detected tables also emit structured label/value rows in the same
@@ -45,17 +53,37 @@ document keys via ``BaseParser.make_chunk_id(source, index)``.
 import logging
 
 from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
-from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
+from azure.ai.documentintelligence.models import AnalyzeResult
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import AzureError
 
-from backend.core.providers.parsers.base import BaseParser, ParserKey
+from backend.core.providers.parsers.base import (
+    BaseParser,
+    ExtractedDocument,
+    ParserKey,
+    make_chunk_id,
+)
 from backend.core.settings import AppSettings
 from backend.core.types import Chunk
 
 from .registry import registry
 
 logger = logging.getLogger(__name__)
+
+# Content type for the raw-binary upload path. Passing the blob bytes
+# straight through as an octet-stream keeps the SDK on its
+# ``isinstance(body, (IOBase, bytes))`` branch, which assigns the buffer
+# to the request content as-is. The alternative -- wrapping the payload in
+# ``AnalyzeDocumentRequest(bytes_source=...)`` -- routes through
+# ``json.dumps`` and a ``format="base64"`` rest_field, which materialises
+# a base64 copy (~1.33x) *and* a JSON string copy *and* its UTF-8
+# encoding before the request leaves the process. Measured on a 118 MiB
+# PDF that path peaks at ~668 MiB of Python heap versus ~118 MiB here,
+# which is what OOM-killed (SIGKILL -> "python exited with code 137") the
+# ingestion worker and sent the message to ``doc-processing-poison``.
+# Document Intelligence accepts the binary body directly, so the wrapper
+# bought nothing but the copies.
+_ANALYZE_CONTENT_TYPE = "application/octet-stream"
 
 # Target chunk size (characters) for the pageless paragraph fallback:
 # consecutive Document Intelligence paragraphs are grouped up to this budget so
@@ -82,75 +110,20 @@ def _rejoin_wrapped_cell(content: str) -> str:
     return normalized
 
 
-@registry.register(ParserKey.DOCX)
-@registry.register(ParserKey.PDF)
-@registry.register(ParserKey.JPEG)
-@registry.register(ParserKey.JPG)
-@registry.register(ParserKey.PNG)
-class DocumentIntelligenceParser(BaseParser):
-    """Parse a document byte payload into one ``Chunk`` per page via Document Intelligence."""
+class _LayoutExtraction(ExtractedDocument):
+    """A Document Intelligence ``prebuilt-layout`` result awaiting chunking.
 
-    # Document Intelligence is a network parser: it needs
-    # AZURE_AI_SERVICES_ENDPOINT to parse, so the admin upload boundary
-    # refuses a DI-routed file when that endpoint is unset (see
-    # BaseParser.requires_ai_services).
-    requires_ai_services = True
+    See the module docstring for the page / table / paragraph-fallback
+    chunking strategy.
+    """
 
-    _settings: AppSettings
-    _credential: AsyncTokenCredential
-    _client: DocumentIntelligenceClient | None
-    _client_override: DocumentIntelligenceClient | None
+    def __init__(self, result: AnalyzeResult, *, source: str) -> None:
+        self._result = result
+        self._source = source
 
-    def __init__(
-        self,
-        settings: AppSettings,
-        credential: AsyncTokenCredential,
-        *,
-        client: DocumentIntelligenceClient | None = None,
-    ) -> None:
-        super().__init__(settings=settings, credential=credential)
-        self._client_override = client
-        self._client = client
-
-    def _get_client(self) -> DocumentIntelligenceClient:
-        if self._client is not None:
-            return self._client
-        raw = self._settings.foundry.services_endpoint
-        if not raw.lower().startswith("https://"):
-            raise ValueError(
-                "AZURE_AI_SERVICES_ENDPOINT must be a non-empty https:// URL to "
-                "parse documents via Document Intelligence; got "
-                f"{raw!r}. Set it in the ingestion runtime environment "
-                "(Functions local.settings.json or the Container App settings)."
-            )
-        endpoint = f"{raw.rstrip('/')}/"
-        self._client = DocumentIntelligenceClient(
-            endpoint=endpoint,
-            credential=self._credential,
-            api_version=self._settings.document_intelligence.api_version,
-        )
-        return self._client
-
-    async def parse(self, content: bytes, *, source: str) -> list[Chunk]:
-        client = self._get_client()
-        try:
-            poller = await client.begin_analyze_document(
-                self._settings.document_intelligence.model_id,
-                AnalyzeDocumentRequest(bytes_source=content),
-            )
-            result = await poller.result()
-        except AzureError:
-            logger.exception(
-                "document parse failed",
-                extra={
-                    "operation": "parse",
-                    "provider": "document_intelligence",
-                    "source": source,
-                    "model_id": self._settings.document_intelligence.model_id,
-                },
-            )
-            raise
-
+    def chunk(self) -> list[Chunk]:
+        result = self._result
+        source = self._source
         chunks: list[Chunk] = []
         index = 0
         for page_position, page in enumerate(result.pages or [], start=1):
@@ -215,7 +188,7 @@ class DocumentIntelligenceParser(BaseParser):
                 continue
             chunks.append(
                 Chunk(
-                    id=self.make_chunk_id(source, index),
+                    id=make_chunk_id(source, index),
                     content=page_text,
                     source=source,
                     index=index,
@@ -246,7 +219,7 @@ class DocumentIntelligenceParser(BaseParser):
                 ):
                     chunks.append(
                         Chunk(
-                            id=self.make_chunk_id(source, index),
+                            id=make_chunk_id(source, index),
                             content="\n\n".join(group),
                             source=source,
                             index=index,
@@ -260,7 +233,7 @@ class DocumentIntelligenceParser(BaseParser):
             if group:
                 chunks.append(
                     Chunk(
-                        id=self.make_chunk_id(source, index),
+                        id=make_chunk_id(source, index),
                         content="\n\n".join(group),
                         source=source,
                         index=index,
@@ -269,6 +242,79 @@ class DocumentIntelligenceParser(BaseParser):
                 index += 1
 
         return chunks
+
+
+@registry.register(ParserKey.DOCX)
+@registry.register(ParserKey.PDF)
+@registry.register(ParserKey.JPEG)
+@registry.register(ParserKey.JPG)
+@registry.register(ParserKey.PNG)
+class DocumentIntelligenceParser(BaseParser):
+    """Parse a document byte payload into one ``Chunk`` per page via Document Intelligence."""
+
+    # Document Intelligence is a network parser: it needs
+    # AZURE_AI_SERVICES_ENDPOINT to parse, so the admin upload boundary
+    # refuses a DI-routed file when that endpoint is unset (see
+    # BaseParser.requires_ai_services).
+    requires_ai_services = True
+
+    _settings: AppSettings
+    _credential: AsyncTokenCredential
+    _client: DocumentIntelligenceClient | None
+    _client_override: DocumentIntelligenceClient | None
+
+    def __init__(
+        self,
+        settings: AppSettings,
+        credential: AsyncTokenCredential,
+        *,
+        client: DocumentIntelligenceClient | None = None,
+    ) -> None:
+        super().__init__(settings=settings, credential=credential)
+        self._client_override = client
+        self._client = client
+
+    def _get_client(self) -> DocumentIntelligenceClient:
+        if self._client is not None:
+            return self._client
+        raw = self._settings.foundry.services_endpoint
+        if not raw.lower().startswith("https://"):
+            raise ValueError(
+                "AZURE_AI_SERVICES_ENDPOINT must be a non-empty https:// URL to "
+                "parse documents via Document Intelligence; got "
+                f"{raw!r}. Set it in the ingestion runtime environment "
+                "(Functions local.settings.json or the Container App settings)."
+            )
+        endpoint = f"{raw.rstrip('/')}/"
+        self._client = DocumentIntelligenceClient(
+            endpoint=endpoint,
+            credential=self._credential,
+            api_version=self._settings.document_intelligence.api_version,
+        )
+        return self._client
+
+    async def extract(self, content: bytes, *, source: str) -> _LayoutExtraction:
+        client = self._get_client()
+        try:
+            poller = await client.begin_analyze_document(
+                self._settings.document_intelligence.model_id,
+                content,
+                content_type=_ANALYZE_CONTENT_TYPE,
+            )
+            result = await poller.result()
+        except AzureError:
+            logger.exception(
+                "document extract failed",
+                extra={
+                    "operation": "extract",
+                    "provider": "document_intelligence",
+                    "source": source,
+                    "model_id": self._settings.document_intelligence.model_id,
+                },
+            )
+            raise
+
+        return _LayoutExtraction(result, source=source)
 
     async def aclose(self) -> None:
         if self._client is not None and self._client_override is None:

@@ -25,7 +25,14 @@ from backend.core.providers.databases.postgres import (
     _SCHEMA_SQL,
 )
 from backend.core.settings import AppSettings, DatabaseSettings
-from backend.core.types import AdminAuditEntry, ChatMessage, RuntimeConfig
+from backend.core.types import (
+    AdminAuditAction,
+    AdminAuditEntry,
+    ChatMessage,
+    RuntimeConfig,
+    UserAuditAction,
+    UserAuditEntry,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -773,9 +780,12 @@ async def test_schema_sql_creates_admin_audit_table() -> None:
     assert "CREATE TABLE IF NOT EXISTS admin_audit" in _SCHEMA_SQL
     assert "id          UUID PRIMARY KEY" in _SCHEMA_SQL
     assert "actor       TEXT NOT NULL" in _SCHEMA_SQL
+    assert "actor_name  TEXT NOT NULL DEFAULT ''" in _SCHEMA_SQL
     assert "action      TEXT NOT NULL" in _SCHEMA_SQL
-    assert "before      JSONB" in _SCHEMA_SQL
-    assert "after       JSONB NOT NULL" in _SCHEMA_SQL
+    assert "target      TEXT NOT NULL DEFAULT ''" in _SCHEMA_SQL
+    assert "before      JSONB," in _SCHEMA_SQL
+    assert "after       JSONB," in _SCHEMA_SQL
+    assert "metadata    JSONB NOT NULL DEFAULT '{}'" in _SCHEMA_SQL
     assert "created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()" in _SCHEMA_SQL
     assert (
         "CREATE INDEX IF NOT EXISTS idx_admin_audit_created\n"
@@ -784,8 +794,41 @@ async def test_schema_sql_creates_admin_audit_table() -> None:
 
 
 @pytest.mark.asyncio
+async def test_schema_sql_backfills_existing_admin_audit_table() -> None:
+    """An `admin_audit` table created before the actor name, target, and
+    receipt columns existed is brought to the current shape by
+    idempotent statements, and `after` stops being mandatory (document
+    actions carry no configuration snapshot)."""
+    assert (
+        "ALTER TABLE admin_audit ADD COLUMN IF NOT EXISTS actor_name "
+        "TEXT NOT NULL DEFAULT '';" in _SCHEMA_SQL
+    )
+    assert (
+        "ALTER TABLE admin_audit ADD COLUMN IF NOT EXISTS target "
+        "TEXT NOT NULL DEFAULT '';" in _SCHEMA_SQL
+    )
+    assert (
+        "ALTER TABLE admin_audit ADD COLUMN IF NOT EXISTS metadata "
+        "JSONB NOT NULL DEFAULT '{}';" in _SCHEMA_SQL
+    )
+    assert "ALTER TABLE admin_audit ALTER COLUMN after DROP NOT NULL;" in _SCHEMA_SQL
+
+
+@pytest.mark.asyncio
+async def test_schema_sql_creates_user_audit_table() -> None:
+    assert "CREATE TABLE IF NOT EXISTS user_audit" in _SCHEMA_SQL
+    assert "user_id          TEXT NOT NULL" in _SCHEMA_SQL
+    assert "conversation_id  TEXT," in _SCHEMA_SQL
+    assert "content          TEXT NOT NULL DEFAULT ''" in _SCHEMA_SQL
+    assert (
+        "CREATE INDEX IF NOT EXISTS idx_user_audit_user_created\n"
+        "    ON user_audit (user_id, created_at DESC);" in _SCHEMA_SQL
+    )
+
+
+@pytest.mark.asyncio
 async def test_write_admin_audit_emits_canonical_insert_sql() -> None:
-    """Append-only INSERT with 5 bound parameters. `created_at` is
+    """Append-only INSERT with 8 bound parameters. `created_at` is
     intentionally absent from the column list -- the DB default
     (`NOW()`) fills it in so the writer never trusts an app-side
     clock. The id is a writer-generated UUID4 (matching the cosmos
@@ -801,19 +844,43 @@ async def test_write_admin_audit_emits_canonical_insert_sql() -> None:
     pool.execute.assert_awaited_once()
     sql, *args = pool.execute.await_args.args
     assert "INSERT INTO admin_audit" in sql
-    assert "(id, actor, action, before, after)" in sql
-    assert "VALUES ($1, $2, $3, $4, $5)" in sql
+    assert "(id, actor, actor_name, action, target, before, after, metadata)" in sql
+    assert "VALUES ($1, $2, $3, $4, $5, $6, $7, $8)" in sql
     assert "created_at" not in sql  # DB default fills this in
-    assert len(args) == 5
+    assert len(args) == 8
     # id is a stringified UUID4 -- mirrors the cosmos `str(uuid.uuid4())`
     # call so a single forensic query joining cosmos + postgres
     # exports works without provider-specific casting.
     assert isinstance(args[0], str)
     uuid.UUID(args[0])  # raises ValueError if not a valid UUID
     assert args[1] == "u-admin"
-    assert args[2] == "patch_config"
-    assert args[3] is None  # before-is-None -> SQL NULL
-    assert args[4] == after.model_dump_json()
+    assert args[2] == ""  # actor_name
+    assert args[3] == "patch_config"
+    assert args[4] == ""  # target
+    assert args[5] is None  # before-is-None -> SQL NULL
+    assert args[6] == after.model_dump_json()
+    assert args[7] == "{}"  # metadata
+
+
+@pytest.mark.asyncio
+async def test_write_admin_audit_binds_document_action_fields() -> None:
+    pool, _ = _make_pool()
+    client = _make_client(pool=pool)
+    entry = AdminAuditEntry(
+        actor="u-admin",
+        actor_name="admin@contoso.example",
+        action=AdminAuditAction.DELETE_DOCUMENT,
+        target="report.pdf",
+        metadata={"deleted": 2, "blob_deleted": True},
+    )
+    await client.write_admin_audit(entry)
+    _sql, *args = pool.execute.await_args.args
+    assert args[2] == "admin@contoso.example"
+    assert args[3] == "delete_document"
+    assert args[4] == "report.pdf"
+    assert args[5] is None  # no config snapshot before
+    assert args[6] is None  # ... or after
+    assert json.loads(args[7]) == {"deleted": 2, "blob_deleted": True}
 
 
 @pytest.mark.asyncio
@@ -882,8 +949,8 @@ async def test_write_admin_audit_serializes_before_as_json_string_when_set() -> 
     )
     await client.write_admin_audit(entry)
     _sql, *args = pool.execute.await_args.args
-    assert args[3] == before.model_dump_json()
-    assert args[4] == after.model_dump_json()
+    assert args[5] == before.model_dump_json()
+    assert args[6] == after.model_dump_json()
 
 
 @pytest.mark.asyncio
@@ -914,6 +981,124 @@ async def test_write_admin_audit_logs_and_reraises_on_postgres_error(
     assert getattr(record, "provider", None) == "postgres"
     assert getattr(record, "actor", None) == "u-admin"
     assert getattr(record, "action", None) == "patch_config"
+
+
+@pytest.mark.asyncio
+async def test_list_admin_audit_reads_newest_first_with_limit() -> None:
+    """`ORDER BY created_at DESC LIMIT $1` with the limit bound (never
+    interpolated). JSONB columns arrive as JSON strings (no codec) and
+    NULL snapshots read back as `None`."""
+    pool, _ = _make_pool()
+    pool.fetch = AsyncMock(
+        return_value=[
+            {
+                "id": uuid.UUID("33333333-3333-3333-3333-333333333333"),
+                "actor": "u-admin",
+                "actor_name": "admin@contoso.example",
+                "action": "patch_config",
+                "target": "",
+                "before": None,
+                "after": RuntimeConfig(openai_temperature=0.9).model_dump_json(),
+                "metadata": "{}",
+                "created_at": datetime(2026, 11, 16, 9, 30, tzinfo=timezone.utc),
+            },
+            {
+                "id": uuid.UUID("44444444-4444-4444-4444-444444444444"),
+                "actor": "u-admin",
+                "actor_name": "",
+                "action": "delete_document",
+                "target": "report.pdf",
+                "before": None,
+                "after": None,
+                "metadata": '{"deleted": 2, "blob_deleted": true}',
+                "created_at": datetime(2026, 11, 15, 8, 0, tzinfo=timezone.utc),
+            },
+        ]
+    )
+    client = _make_client(pool=pool)
+
+    records = await client.list_admin_audit(25)
+
+    sql, limit = pool.fetch.await_args.args
+    assert "FROM admin_audit" in sql
+    assert "ORDER BY created_at DESC LIMIT $1" in sql
+    assert limit == 25
+    patch, delete = records
+    assert patch.id == "33333333-3333-3333-3333-333333333333"
+    assert patch.action is AdminAuditAction.PATCH_CONFIG
+    assert patch.actor_name == "admin@contoso.example"
+    assert patch.before is None
+    assert patch.after is not None
+    assert patch.after.openai_temperature == 0.9
+    assert patch.created_at == "2026-11-16T09:30:00+00:00"
+    assert delete.action is AdminAuditAction.DELETE_DOCUMENT
+    assert delete.target == "report.pdf"
+    assert delete.after is None
+    assert delete.metadata == {"deleted": 2, "blob_deleted": True}
+
+
+@pytest.mark.asyncio
+async def test_list_admin_audit_logs_and_reraises_on_postgres_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pool, _ = _make_pool()
+    pool.fetch = AsyncMock(side_effect=_pg_error("read failed"))
+    client = _make_client(pool=pool)
+    with caplog.at_level("ERROR", logger=_LOGGER_NAME):
+        with pytest.raises(asyncpg.PostgresError):
+            await client.list_admin_audit(10)
+    record = _find_error_record(caplog, "list_admin_audit")
+    assert getattr(record, "provider", None) == "postgres"
+
+
+@pytest.mark.asyncio
+async def test_write_user_audit_emits_parameterized_insert() -> None:
+    pool, _ = _make_pool()
+    client = _make_client(pool=pool)
+    entry = UserAuditEntry(
+        user_id="u1",
+        user_name="user@contoso.example",
+        action=UserAuditAction.DELETE_CONVERSATION,
+        conversation_id=_CID,
+        content="'); DROP TABLE user_audit;--",
+        metadata={"created_at": "2026-11-01T00:00:00+00:00", "message_count": 4},
+    )
+    await client.write_user_audit(entry)
+    sql, *args = pool.execute.await_args.args
+    assert "INSERT INTO user_audit" in sql
+    assert "(id, user_id, user_name, action, conversation_id, content, metadata)" in sql
+    assert "VALUES ($1, $2, $3, $4, $5, $6, $7)" in sql
+    assert "DROP TABLE" not in sql
+    uuid.UUID(args[0])
+    assert args[1:6] == [
+        "u1",
+        "user@contoso.example",
+        "delete_conversation",
+        _CID,
+        "'); DROP TABLE user_audit;--",
+    ]
+    assert json.loads(args[6]) == {
+        "created_at": "2026-11-01T00:00:00+00:00",
+        "message_count": 4,
+    }
+
+
+@pytest.mark.asyncio
+async def test_write_user_audit_logs_and_reraises_on_postgres_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pool, _ = _make_pool()
+    pool.execute = AsyncMock(side_effect=_pg_error("audit write failed"))
+    client = _make_client(pool=pool)
+    entry = UserAuditEntry(
+        user_id="u1", action=UserAuditAction.BLOCKED_INPUT, content="blocked"
+    )
+    with caplog.at_level("ERROR", logger=_LOGGER_NAME):
+        with pytest.raises(asyncpg.PostgresError):
+            await client.write_user_audit(entry)
+    record = _find_error_record(caplog, "write_user_audit")
+    assert getattr(record, "provider", None) == "postgres"
+    assert getattr(record, "user_id", None) == "u1"
 
 
 # ---------------------------------------------------------------------------

@@ -68,6 +68,13 @@ dependencies = [
     # Observability
     "azure-monitor-opentelemetry>=1.6.10,<2.0",
     "opentelemetry-instrumentation-httpx>=0.52b0",
+
+    # Microsoft 365 Agents SDK (the custom engine agent that fronts
+    # the CWYD backend inside Microsoft 365 Copilot Chat / Teams).
+    "microsoft-agents-activity>=1.8,<2.0",
+    "microsoft-agents-hosting-core>=1.8,<2.0",
+    "microsoft-agents-hosting-fastapi>=1.8,<2.0",
+    "microsoft-agents-authentication-msal>=1.8,<2.0",
 ]
 
 [dependency-groups]
@@ -173,7 +180,7 @@ show_missing = true
 # ---------------------------------------------------------------------------
 [tool.pyright]
 pythonVersion = "3.13"
-include = ["src/backend", "src/functions"]
+include = ["src/backend", "src/functions", "src/m365_agent"]
 exclude = [
     "**/__pycache__",
     "**/.venv",
@@ -181,7 +188,7 @@ exclude = [
     "src/backend/**/tests",
     "src/functions/**/tests",
 ]
-strict = ["src/backend/**", "src/functions/core/**"]
+strict = ["src/backend/**", "src/functions/core/**", "src/m365_agent/**"]
 reportMissingTypeStubs = "warning"
 venvPath = "."
 venv = ".venv"
@@ -191,4 +198,4 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/backend", "src/functions"]
+packages = ["src/backend", "src/functions", "src/m365_agent"]

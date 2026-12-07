@@ -21,6 +21,11 @@ Item shapes::
                    createdAt, updatedAt}
     Message:      {id, userId, conversationId, type:"message",
                    role, content, createdAt, feedback?}
+    AdminAudit:   {id, userId:"_system", type:"admin_audit", actor,
+                   actorName, action, target, before, after, metadata,
+                   createdAt}
+    UserAudit:    {id, userId, type:"user_audit", userName, action,
+                   conversationId, content, metadata, createdAt}
 
 Lifecycle: the underlying `CosmosClient` owns an HTTP session.
 `aclose()` releases it. The FastAPI lifespan in `backend/app.py`
@@ -44,10 +49,12 @@ from azure.cosmos.exceptions import (
 from backend.core.settings import AppSettings
 from backend.core.types import (
     AdminAuditEntry,
+    AdminAuditRecord,
     ChatMessage,
     Conversation,
     MessageRecord,
     RuntimeConfig,
+    UserAuditEntry,
 )
 
 from .registry import registry
@@ -60,12 +67,14 @@ class CosmosItemType(StrEnum):
     """Closed set of `type=` discriminator values stored on every item in
     the chat-history container (Hard Rule #11 StrEnum contract).
 
-    Agent, runtime-config, and admin-audit rows share the container with
-    conversations + messages, differentiated by their `type=` value. None
-    is user-scoped, so all pin to the synthetic `_system` partition key.
-    Cardinality is bounded (a handful of agent/config rows plus the
-    append-only admin-audit log at ~hundreds of PATCHes/year), so there is
-    no hot-partition risk and the 20 GB partition cap is never approached.
+    Agent, runtime-config, and audit rows share the container with
+    conversations + messages, differentiated by their `type=` value.
+    Agent, runtime-config, and admin-audit rows are not user-scoped, so
+    they pin to the synthetic `_system` partition key; their cardinality
+    is bounded (a handful of agent/config rows plus the append-only
+    admin-audit log of admin actions), so there is no hot-partition
+    risk and the 20 GB partition cap is never approached. User-audit
+    rows are user-scoped and live in the acting user's own partition.
     """
 
     CONVERSATION = "conversation"
@@ -73,6 +82,7 @@ class CosmosItemType(StrEnum):
     AGENT = "agent"
     CONFIG = "config"
     ADMIN_AUDIT = "admin_audit"
+    USER_AUDIT = "user_audit"
 
 
 class CosmosSystemPartition(StrEnum):
@@ -161,6 +171,24 @@ class CosmosDBClient(BaseDatabaseClient):
             created_at=str(item.get("createdAt", "")),
             feedback=str(feedback) if feedback is not None else None,
             metadata=item.get("metadata", {}),
+        )
+
+    @staticmethod
+    def _to_admin_audit_record(item: dict[str, Any]) -> AdminAuditRecord:
+        # Rows written before `actorName` / `target` / `metadata` existed
+        # read back with those fields' defaults.
+        before = item.get("before")
+        after = item.get("after")
+        return AdminAuditRecord(
+            id=str(item["id"]),
+            created_at=str(item.get("createdAt", "")),
+            actor=str(item.get("actor", "")),
+            actor_name=str(item.get("actorName") or ""),
+            action=item["action"],
+            target=str(item.get("target") or ""),
+            before=RuntimeConfig.model_validate(before) if before else None,
+            after=RuntimeConfig.model_validate(after) if after else None,
+            metadata=item.get("metadata") or {},
         )
 
     async def _read_item(self, item_id: str, user_id: str) -> dict[str, Any] | None:
@@ -535,14 +563,18 @@ class CosmosDBClient(BaseDatabaseClient):
         # so a future bug that re-uses an id surfaces as a 409 rather
         # than silently overwriting a prior audit row.
         before_payload = entry.before.model_dump(mode="json") if entry.before else None
+        after_payload = entry.after.model_dump(mode="json") if entry.after else None
         body = {
             "id": str(uuid.uuid4()),
             "userId": CosmosSystemPartition.DEFAULT,
             "type": CosmosItemType.ADMIN_AUDIT,
             "actor": entry.actor,
+            "actorName": entry.actor_name,
             "action": entry.action,
+            "target": entry.target,
             "before": before_payload,
-            "after": entry.after.model_dump(mode="json"),
+            "after": after_payload,
+            "metadata": entry.metadata,
             "createdAt": _utcnow_iso(),
         }
         try:
@@ -554,6 +586,72 @@ class CosmosDBClient(BaseDatabaseClient):
                     "operation": "write_admin_audit",
                     "provider": "cosmos",
                     "actor": entry.actor,
+                    "action": entry.action,
+                },
+            )
+            raise
+
+    async def list_admin_audit(self, limit: int) -> Sequence[AdminAuditRecord]:
+        container = self._get_container()
+        # Single-partition query: every admin audit row lives in the
+        # `_system` partition. ORDER BY uses the default range index on
+        # `/createdAt`; OFFSET / LIMIT bounds the page server-side.
+        query = (
+            "SELECT * FROM c WHERE c.type = @type "
+            "ORDER BY c.createdAt DESC OFFSET 0 LIMIT @limit"
+        )
+        params: list[dict[str, object]] = [
+            {"name": "@type", "value": CosmosItemType.ADMIN_AUDIT},
+            {"name": "@limit", "value": limit},
+        ]
+        try:
+            items = cast(
+                AsyncIterable[dict[str, Any]],
+                container.query_items(
+                    query=query,
+                    parameters=params,
+                    partition_key=CosmosSystemPartition.DEFAULT,
+                ),
+            )
+            return [self._to_admin_audit_record(item) async for item in items]
+        except CosmosHttpResponseError:
+            logger.exception(
+                "cosmos query_items failed",
+                extra={
+                    "operation": "list_admin_audit",
+                    "provider": "cosmos",
+                    "limit": limit,
+                },
+            )
+            raise
+
+    async def write_user_audit(self, entry: UserAuditEntry) -> None:
+        container = self._get_container()
+        # User-scoped row in the acting user's own partition, under its
+        # own `type` -- chat-history queries filter on `type`, so they
+        # never return it, and deleting a chat (which deletes by
+        # `type = message` / the conversation id) leaves it in place.
+        # `create_item` keeps the log append-only.
+        body = {
+            "id": str(uuid.uuid4()),
+            "userId": entry.user_id,
+            "type": CosmosItemType.USER_AUDIT,
+            "userName": entry.user_name,
+            "action": entry.action,
+            "conversationId": entry.conversation_id,
+            "content": entry.content,
+            "metadata": entry.metadata,
+            "createdAt": _utcnow_iso(),
+        }
+        try:
+            await container.create_item(body=body)
+        except CosmosHttpResponseError:
+            logger.exception(
+                "cosmos create_item failed",
+                extra={
+                    "operation": "write_user_audit",
+                    "provider": "cosmos",
+                    "user_id": entry.user_id,
                     "action": entry.action,
                 },
             )

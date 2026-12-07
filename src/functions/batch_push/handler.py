@@ -47,6 +47,7 @@ from backend.core.providers.search.base import BaseSearch
 from backend.core.types import Chunk, SearchDocument
 from functions.batch_push.blob_fetcher import download_blob
 from functions.core.contracts import BatchPushQueueMessage
+from functions.core.ingestion_status import IngestionStage, StatusReporter
 
 logger = logging.getLogger(__name__)
 
@@ -74,16 +75,28 @@ async def batch_push_handler(
     parser: BaseParser,
     embedder: EmbedderInstance,
     search_provider: BaseSearch,
+    reporter: StatusReporter | None = None,
 ) -> list[SearchDocument]:
-    """Download -> parse -> embed -> push one ``batch_push`` message.
+    """Download -> extract -> chunk -> embed -> push one ``batch_push`` message.
+
+    ``reporter`` receives a stamp immediately before each stage's work
+    starts (extraction and chunking are separate parser calls so each
+    is reported while it actually runs), so the admin UI can show where
+    the document is; it defaults to a no-op. Failure stamping is the caller's job (the blueprint wraps
+    the whole attempt, including collaborator setup).
 
     Returns the documents handed to
     ``search_provider.merge_or_upload_documents`` (in chunk order) so
     the future HTTP / queue-trigger wrapper can include a count in
     traces and tests can assert on the wire shape end-to-end.
     """
+    progress = reporter if reporter is not None else StatusReporter()
+    await progress.report(IngestionStage.DOWNLOADING)
     content = await download_blob(container_client, message.filename)
-    chunks = await parser.parse(content, source=message.filename)
+    await progress.report(IngestionStage.EXTRACTING)
+    extracted = await parser.extract(content, source=message.filename)
+    await progress.report(IngestionStage.CHUNKING)
+    chunks = extracted.chunk()
     if not chunks:
         logger.warning(
             "batch_push produced zero chunks",
@@ -94,8 +107,10 @@ async def batch_push_handler(
                 "ingestion_job_id": message.ingestion_job_id,
             },
         )
+        await progress.report(IngestionStage.EMPTY, chunk_count=0)
         return []
 
+    await progress.report(IngestionStage.EMBEDDING, chunk_count=len(chunks))
     embedding_results = await embedder.embed(chunks)
     vectors = [vector for result in embedding_results for vector in result.vectors]
     if len(vectors) != len(chunks):
@@ -107,5 +122,7 @@ async def batch_push_handler(
     documents = [
         _build_document(chunk, vector) for chunk, vector in zip(chunks, vectors)
     ]
+    await progress.report(IngestionStage.INDEXING)
     await search_provider.merge_or_upload_documents(documents=documents)
+    await progress.report(IngestionStage.INDEXED)
     return documents

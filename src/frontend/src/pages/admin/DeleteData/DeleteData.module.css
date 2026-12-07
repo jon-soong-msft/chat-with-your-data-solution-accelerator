@@ -147,6 +147,32 @@
   white-space: nowrap;
 }
 
+.domainList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacingHorizontalS);
+}
+
+.domainList li {
+  padding: var(--spacingVerticalXS) var(--spacingHorizontalM);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusCircular);
+  background: var(--colorNeutralBackground2);
+  font-size: var(--fontSizeBase300);
+}
+
+.domainLink {
+  color: var(--colorBrandForeground1);
+  text-decoration: none;
+}
+
+.domainLink:hover {
+  text-decoration: underline;
+}
+
 .dialogBackdrop {
   position: fixed;
   inset: 0;

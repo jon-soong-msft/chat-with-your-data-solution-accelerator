@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ChatPage } from "@/pages/chat/ChatPage";
 import { streamChat } from "@/api/streamChat";
 import { fetchConversation } from "@/api/conversationHistory";
+import { ThemeProvider } from "@/theme/themeContext";
+import { PERSONA } from "@/persona/persona";
 import type {
   ChatMessage,
   HistoryConversation,
@@ -118,6 +120,24 @@ describe("ChatPage", () => {
     expect(screen.getByRole("heading", { name: /chat/i })).toBeInTheDocument();
     expect(screen.getByTestId("message-list-empty")).toBeInTheDocument();
   });
+
+  it("shows the classic transcript unless the office view is asked for", () => {
+    render(<ChatPage />);
+    expect(screen.getByTestId("chat-page")).toHaveAttribute("data-view", "classic");
+    expect(screen.queryByTestId("office-view")).not.toBeInTheDocument();
+  });
+
+  it("loads the office view in place of the transcript, keeping one conversation", async () => {
+    render(
+      <ThemeProvider>
+        <ChatPage officeView />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId("chat-page")).toHaveAttribute("data-view", "office");
+    expect(await screen.findByTestId("office-view", {}, { timeout: 20000 })).toBeInTheDocument();
+    expect(screen.getAllByTestId("message-list-empty")).toHaveLength(1);
+    expect(screen.getByRole("group", { name: PERSONA.office.name })).toBeInTheDocument();
+  }, 30000);
 
   it("wires the input dispatch into the list", async () => {
     render(<ChatPage />);

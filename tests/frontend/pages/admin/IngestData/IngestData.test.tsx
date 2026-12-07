@@ -4,14 +4,20 @@
  * against the typed client surface without hitting the network.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { IngestData } from "@/pages/admin/IngestData/IngestData";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  IngestData,
+  MAX_UPLOAD_SIZE_BYTES,
+  STATUS_POLL_ACTIVE_MS,
+} from "@/pages/admin/IngestData/IngestData";
 import {
   addDocumentUrl,
+  getIngestionStatus,
   reprocessAll,
   uploadDocument,
 } from "@/api/admin";
 import type {
+  DocumentIngestionStatus,
   IngestUrlResponse,
   ReprocessResponse,
   UploadResponse,
@@ -21,11 +27,41 @@ vi.mock("@/api/admin", () => ({
   uploadDocument: vi.fn(),
   addDocumentUrl: vi.fn(),
   reprocessAll: vi.fn(),
+  getIngestionStatus: vi.fn(),
 }));
 
 const uploadMock = vi.mocked(uploadDocument);
 const addUrlMock = vi.mocked(addDocumentUrl);
 const reprocessMock = vi.mocked(reprocessAll);
+const statusMock = vi.mocked(getIngestionStatus);
+
+function statusRecord(
+  overrides: Partial<DocumentIngestionStatus> & { filename: string },
+): DocumentIngestionStatus {
+  return {
+    size_bytes: 2048,
+    last_modified: "2026-01-01T00:00:00+00:00",
+    stage: null,
+    ingestion_job_id: null,
+    updated_at: null,
+    chunk_count: null,
+    attempt: null,
+    max_attempts: null,
+    failed_stage: null,
+    error: null,
+    ...overrides,
+  };
+}
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+function respondWith(documents: DocumentIngestionStatus[]): void {
+  statusMock.mockResolvedValue({ documents, total: documents.length });
+}
 
 const UPLOAD_FIXTURE: UploadResponse = {
   filename: "test.pdf",
@@ -56,10 +92,10 @@ function makeFile(
 }
 
 function makeOversizeFile(name = "big.pdf"): File {
-  // Skip allocating 50 MiB of buffer -- Object.defineProperty lets
+  // Skip allocating the full cap of buffer -- Object.defineProperty lets
   // the validator see the size without paying the memory cost.
   const file = new File(["tiny"], name, { type: "application/pdf" });
-  Object.defineProperty(file, "size", { value: 60 * 1024 * 1024 });
+  Object.defineProperty(file, "size", { value: MAX_UPLOAD_SIZE_BYTES + 1 });
   return file;
 }
 
@@ -67,18 +103,24 @@ beforeEach(() => {
   uploadMock.mockReset();
   addUrlMock.mockReset();
   reprocessMock.mockReset();
+  statusMock.mockReset();
+  respondWith([]);
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe("IngestData -- page shell", () => {
-  it("renders the three section headings", () => {
+  it("renders every section heading", () => {
     render(<IngestData />);
     expect(screen.getByRole("heading", { name: /ingest data/i })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /upload files/i })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /add url/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /ingestion pipeline/i }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /reprocess all documents/i })).toBeInTheDocument();
   });
 });
@@ -92,29 +134,22 @@ describe("IngestData -- file upload", () => {
     const file = makeFile();
     fireEvent.change(input, { target: { files: [file] } });
 
-    await waitFor(() => {
-      const list = screen.getByTestId("upload-list");
-      expect(list.querySelectorAll("li")).toHaveLength(1);
-    });
     expect(uploadMock).toHaveBeenCalledTimes(1);
     expect(uploadMock).toHaveBeenCalledWith(file);
-    await waitFor(() => {
-      const statuses = screen.getAllByText("success");
-      expect(statuses.length).toBeGreaterThan(0);
-    });
+    // Accepted but not yet picked up by a poll: shown as queued.
+    expect(await screen.findByText("Queued for processing")).toBeInTheDocument();
+    expect(screen.getByText("test.pdf")).toBeInTheDocument();
   });
 
-  it("rejects a file over 50 MiB client-side without firing the wire call", async () => {
+  it("rejects a file over the upload cap client-side without firing the wire call", async () => {
     render(<IngestData />);
 
     const input = screen.getByTestId("upload-input") as HTMLInputElement;
     fireEvent.change(input, { target: { files: [makeOversizeFile()] } });
 
-    await waitFor(() => {
-      expect(screen.getByTestId("upload-list")).toBeInTheDocument();
-    });
+    expect(await screen.findByText("Upload failed")).toBeInTheDocument();
     expect(uploadMock).not.toHaveBeenCalled();
-    const errors = screen.getAllByText(/50 MiB limit/i);
+    const errors = screen.getAllByText(/200 MiB limit/i);
     expect(errors.length).toBeGreaterThan(0);
   });
 
@@ -125,11 +160,12 @@ describe("IngestData -- file upload", () => {
     const file = makeFile("malware.exe", "x", "application/octet-stream");
     fireEvent.change(input, { target: { files: [file] } });
 
-    await waitFor(() => {
-      expect(screen.getByTestId("upload-list")).toBeInTheDocument();
-    });
+    expect(
+      await screen.findByText(/Unsupported file extension/i),
+    ).toBeInTheDocument();
     expect(uploadMock).not.toHaveBeenCalled();
-    expect(screen.getByText(/Unsupported file extension/i)).toBeInTheDocument();
+    // Retrying would fail validation the same way, so no Retry is offered.
+    expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
   });
 
   it("surfaces a backend error on the failed entry", async () => {
@@ -173,10 +209,7 @@ describe("IngestData -- file upload", () => {
     const retry = await screen.findByRole("button", { name: /retry/i });
     fireEvent.click(retry);
 
-    await waitFor(() => {
-      const successes = screen.getAllByText("success");
-      expect(successes.length).toBeGreaterThan(0);
-    });
+    expect(await screen.findByText("Queued for processing")).toBeInTheDocument();
     expect(uploadMock).toHaveBeenCalledTimes(2);
   });
 });
@@ -196,9 +229,14 @@ describe("IngestData -- add URL", () => {
       expect(addUrlMock).toHaveBeenCalledTimes(1);
     });
     expect(addUrlMock).toHaveBeenCalledWith("https://docs.example.com/article");
-    await waitFor(() => {
-      expect(screen.getByText(/queued for indexing/i)).toBeInTheDocument();
-    });
+    expect(await screen.findByText("Queued for processing")).toBeInTheDocument();
+    // The URL is the card title; the derived blob name is its subtitle.
+    expect(
+      screen.getByText("https://docs.example.com/article"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("docs.example.com_article.txt"),
+    ).toBeInTheDocument();
   });
 
   it("rejects an invalid URL shape client-side", () => {
@@ -242,7 +280,108 @@ describe("IngestData -- add URL", () => {
     await waitFor(() => {
       expect(screen.getByText(/status 422/i)).toBeInTheDocument();
     });
+    expect(screen.getByText("Could not fetch URL")).toBeInTheDocument();
     expect(addUrlMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("IngestData -- ingestion pipeline", () => {
+  it("shows the empty state when nothing has been ingested", async () => {
+    render(<IngestData />);
+
+    expect(await screen.findByTestId("pipeline-empty")).toHaveTextContent(
+      /nothing ingested yet/i,
+    );
+    expect(statusMock).toHaveBeenCalled();
+  });
+
+  it("renders previously ingested documents from the status endpoint", async () => {
+    respondWith([
+      statusRecord({
+        filename: "policy.pdf",
+        stage: "indexed",
+        chunk_count: 4,
+        updated_at: new Date().toISOString(),
+      }),
+      statusRecord({
+        filename: "notes.txt",
+        stage: "failed",
+        failed_stage: "embedding",
+        attempt: 5,
+        max_attempts: 5,
+        error: "RuntimeError: quota exceeded",
+      }),
+    ]);
+    render(<IngestData />);
+
+    expect(await screen.findByText("Indexed · 4 chunks")).toBeInTheDocument();
+    expect(screen.getByText("Failed at Embed")).toBeInTheDocument();
+    expect(
+      screen.getByText("RuntimeError: quota exceeded"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("pipeline-station-blob:notes.txt-embed"),
+    ).toHaveAttribute("data-state", "failed");
+  });
+
+  it("joins an accepted upload to its blob record instead of duplicating it", async () => {
+    respondWith([
+      statusRecord({
+        filename: "test.pdf",
+        stage: "extracting",
+        ingestion_job_id: UPLOAD_FIXTURE.ingestion_job_id,
+      }),
+    ]);
+    uploadMock.mockResolvedValueOnce(UPLOAD_FIXTURE);
+    render(<IngestData />);
+
+    const input = screen.getByTestId("upload-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [makeFile()] } });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("pipeline-item-blob:test.pdf")).toBeNull();
+    });
+    expect(
+      await screen.findByText("Reading with Document Intelligence"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("test.pdf")).toHaveLength(1);
+  });
+
+  it("surfaces a status refresh failure without hiding the page", async () => {
+    statusMock.mockRejectedValue(
+      new Error("getIngestionStatus: request failed with status 503"),
+    );
+    render(<IngestData />);
+
+    expect(await screen.findByTestId("pipeline-load-error")).toHaveTextContent(
+      /status 503/,
+    );
+  });
+
+  it("polls quickly while a document is still moving through the pipeline", async () => {
+    vi.useFakeTimers();
+    respondWith([statusRecord({ filename: "big.pdf", stage: "embedding" })]);
+    render(<IngestData />);
+
+    await advance(0);
+    const callsBefore = statusMock.mock.calls.length;
+    await advance(STATUS_POLL_ACTIVE_MS);
+
+    expect(statusMock.mock.calls.length).toBeGreaterThan(callsBefore);
+    expect(screen.getByTestId("pipeline-live")).toHaveTextContent("Live");
+  });
+
+  it("stays on the slow poll when every document has settled", async () => {
+    vi.useFakeTimers();
+    respondWith([statusRecord({ filename: "done.pdf", stage: "indexed" })]);
+    render(<IngestData />);
+
+    await advance(0);
+    const callsBefore = statusMock.mock.calls.length;
+    await advance(STATUS_POLL_ACTIVE_MS * 2);
+
+    expect(statusMock.mock.calls.length).toBe(callsBefore);
+    expect(screen.getByTestId("pipeline-live")).toHaveTextContent("Idle");
   });
 });
 
