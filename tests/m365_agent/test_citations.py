@@ -11,7 +11,6 @@ from m365_agent.citations import (
     to_copilot_citation,
 )
 
-
 _BACKEND = "https://backend.example.com"
 
 

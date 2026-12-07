@@ -472,7 +472,7 @@ module windowsVmDataCollectionRules './modules/monitoring/data-collection-rule.b
 }
 
 // WAF: Proximity Placement Group for VM
-var virtualMachineAvailabilityZone = 1
+var virtualMachineAvailabilityZone = -1
 module proximityPlacementGroup './modules/compute/proximity-placement-group.bicep' = if (enablePrivateNetworking) {
   name: take('module.proximity-placement-group.${solutionName}', 64)
   params: {
@@ -1133,6 +1133,7 @@ module backendContainerApp './modules/compute/container-app.bicep' = {
             { name: 'AZURE_UAMI_CLIENT_ID', value: userAssignedIdentity.outputs.clientId }
             { name: 'AZURE_TENANT_ID', value: subscription().tenantId }
             { name: 'AZURE_ENVIRONMENT', value: 'production' }
+            { name: 'AZURE_REQUIRE_ADMIN_AUTH', value: enableEasyAuth ? 'true' : 'false' }
             { name: 'AZURE_AI_PROJECT_ENDPOINT', value: projectEndpoint }
             { name: 'AZURE_OPENAI_ENDPOINT', value: aiFoundryEndpoint }
             { name: 'AZURE_AI_SERVICES_ENDPOINT', value: aiCognitiveServicesEndpoint }

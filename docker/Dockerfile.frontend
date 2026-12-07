@@ -20,10 +20,13 @@
 # workspace (package.json) exists only so the Vitest tree under
 # tests/frontend can resolve the frontend's deps from one hoisted
 # node_modules; the deployable frontend never needs it.
-FROM node:20-alpine AS dev
+FROM node:22-alpine AS dev
 WORKDIR /app
+# npm resolves from the Microsoft mirror, not the default registry.
+ENV NPM_CONFIG_REGISTRY=https://pkgs.dev.azure.com/ms-feed-12/1es-public/_packaging/npm-public/npm/registry/
 COPY src/frontend/package.json ./
-# npm 10 (bundled with node:20) crashes in arborist #loadPeerSet on this dependency set.
+# The npm 10 bundled with the node image crashes resolving this dependency set
+# (arborist #loadPeerSet / "reading 'edgesOut'"); npm 11 resolves it.
 RUN npm install -g npm@11.6.1 && npm install
 COPY src/frontend ./
 # Persona packages (personas/README.md); CWYD_PERSONA picks the one the dev
@@ -41,10 +44,12 @@ CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"]
 # and is exercised by CI; this image installs from the frontend package.json
 # so the frontend-only build stays independent per the plug-and-play
 # rationale at the top of this file.
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 WORKDIR /app
+# npm resolves from the Microsoft mirror, not the default registry.
+ENV NPM_CONFIG_REGISTRY=https://pkgs.dev.azure.com/ms-feed-12/1es-public/_packaging/npm-public/npm/registry/
 COPY src/frontend/package.json ./
-# npm 10 (bundled with node:20) crashes in arborist #loadPeerSet on this dependency set.
+# See the dev-stage note: npm 11 is required to resolve this dependency set.
 RUN npm install -g npm@11.6.1 && npm install
 COPY src/frontend ./
 # The persona package baked into the build: names, colours, images and copy
@@ -60,8 +65,10 @@ RUN npm run build
 
 # ---- prod stage: Python + uvicorn ----
 FROM python:3.11-slim AS prod
+# pip resolves from the Microsoft mirror, not default PyPI.
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_INDEX_URL=https://packagefeedproxy.microsoft.io/pypi/simple
 WORKDIR /usr/src/app
 RUN pip install --no-cache-dir uvicorn fastapi httpx
 # Static assets from the build stage; small ASGI app serves them.

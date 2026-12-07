@@ -60,6 +60,9 @@ services:
       # AppSettings reads AZURE_LOG_LEVEL (env_prefix=AZURE_); a bare LOG_LEVEL
       # is silently ignored.
       AZURE_LOG_LEVEL: INFO
+      # No sign-in in front of the dev stack, so let anonymous callers use the
+      # API (deployed backends set this from ENABLE_EASY_AUTH).
+      AZURE_REQUIRE_ADMIN_AUTH: "false"
       CWYD_PERSONA: ${CWYD_PERSONA:-default}
     ports:
       - "8000:8000"

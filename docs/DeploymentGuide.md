@@ -446,7 +446,7 @@ bash infra/scripts/post-provision/post_deployment_setup.sh "<your-resource-group
 
 ### 5.3 Sign-in and admin access
 
-`azd up` turns on Microsoft Entra ID sign-in (`ENABLE_EASY_AUTH`, on by default), creates the **Admin** app role and gives it to the account that ran `azd up`, so you start as the first admin. To give other people admin access, or to wire your own app registration, follow [Set up authentication](./authentication_setup.md).
+`azd up` turns on Microsoft Entra ID sign-in (`ENABLE_EASY_AUTH`, on by default), creates the **Admin** app role and gives it to the account that ran `azd up`, so you start as the first admin. While sign-in is on, the backend API also rejects any call that doesn't carry a signed-in identity (`AZURE_REQUIRE_ADMIN_AUTH`, which `azd up` sets to match). To give other people admin access, or to wire your own app registration, follow [Set up authentication](./authentication_setup.md).
 
 If you turned sign-in off, every visitor is treated as one shared default user, with no per-user chat history and no admin access in deployed environments.
 

@@ -32,7 +32,7 @@ asyncpg) directly, keeping the surface registry-only (Hard Rule #4).
 import logging
 from typing import Annotated, cast
 
-from fastapi import APIRouter, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, status
 
 from backend.core.types import (
     ChatMessage,
@@ -48,6 +48,7 @@ from backend.dependencies import (
     SettingsDep,
     UserIdDep,
     UserNameDep,
+    require_authenticated_user,
 )
 from backend.models.errors import ErrorResponse
 from backend.models.history import (
@@ -61,7 +62,11 @@ from backend.models.history import (
 from backend.services.conversation import record_user_audit
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/history", tags=["history"])
+router = APIRouter(
+    prefix="/api/history",
+    tags=["history"],
+    dependencies=[Depends(require_authenticated_user)],
+)
 
 
 # Routes

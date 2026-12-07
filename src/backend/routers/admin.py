@@ -26,12 +26,16 @@ Operator surface for the v2 backend. Exposes:
   actions from the admin audit log, newest first, with who acted and
   when.
 
-Every route requires the ``Admin`` app role through the router-level
-:func:`backend.dependencies.require_admin` dependency: in production a
-caller without an Easy Auth principal gets 401 and one without the role
-gets 403; local runs skip the check. Every successful mutation
-(configuration PATCH, document upload / URL ingest / reprocess / delete)
-appends an admin audit row naming the caller, resolved through
+Every route runs two router-level checks. First,
+:func:`backend.dependencies.require_authenticated_user` rejects a
+request without a valid ``x-ms-client-principal-id`` with 401 while
+``AZURE_REQUIRE_ADMIN_AUTH`` is on (deployments set it to match whether
+sign-in is on). Then :func:`backend.dependencies.require_admin` requires
+the ``Admin`` app role: in production a caller without an Easy Auth
+principal gets 401 and one without the role gets 403; local runs skip
+both checks. Every successful mutation (configuration PATCH, document
+upload / URL ingest / reprocess / delete) appends an admin audit row
+naming the caller, resolved through
 :data:`backend.dependencies.UserIdDep` and
 :data:`backend.dependencies.UserNameDep`.
 """
@@ -63,6 +67,7 @@ from backend.dependencies import (
     UserIdDep,
     UserNameDep,
     require_admin,
+    require_authenticated_user,
 )
 from backend.core.agents.definitions import CWYD_DEFAULT_BODY
 from backend.core.agents.presets import (
@@ -114,7 +119,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/admin",
     tags=["admin"],
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_authenticated_user), Depends(require_admin)],
     responses={
         401: {"model": ErrorResponse, "description": "Caller is not signed in."},
         403: {

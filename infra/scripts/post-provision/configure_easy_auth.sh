@@ -6,9 +6,10 @@
 # Usage: configure_easy_auth.sh <resource-group-name>
 #
 # When AZURE_ENABLE_EASY_AUTH is false, Easy Auth is disabled on the frontend
-# Container App instead. Either way, EASY_AUTH_ENABLED on the frontend is then
-# set to match whether Easy Auth is on. Failures talking to Microsoft Graph are
-# reported as warnings, not hard failures, so `azd up` still completes.
+# Container App instead. Either way, EASY_AUTH_ENABLED on the frontend and
+# AZURE_REQUIRE_ADMIN_AUTH on the backend are then set to match whether Easy
+# Auth is on. Failures talking to Microsoft Graph are reported as warnings, not
+# hard failures, so `azd up` still completes.
 set -uo pipefail
 
 # Entra app role the backend requires for /api/admin. The id is fixed so every
@@ -26,6 +27,7 @@ is_true() {
 
 RESOURCE_GROUP="${1:?Usage: configure_easy_auth.sh <resource-group-name>}"
 FRONTEND_APP_NAME="${AZURE_FRONTEND_APP_NAME:-}"
+BACKEND_APP_NAME="${AZURE_BACKEND_APP_NAME:-}"
 
 disable_container_app_auth() {
   local app_name="$1"
@@ -33,30 +35,40 @@ disable_container_app_auth() {
   az containerapp auth update --name "$app_name" --resource-group "$RESOURCE_GROUP" --enabled false --yes >/dev/null 2>&1 || true
 }
 
-# The frontend proxy forwards identity headers only while EASY_AUTH_ENABLED is
-# true, so keep it in step with whether Easy Auth is really on.
-sync_easy_auth_flag() {
-  local app_name="$1" enabled desired=false current
+# Set env var $2 on Container App $1 to $3 unless it already has that value.
+set_container_app_env_flag() {
+  local app_name="$1" name="$2" desired="$3" current
   [ -n "$app_name" ] || return 0
-  enabled="$(az containerapp auth show --name "$app_name" --resource-group "$RESOURCE_GROUP" \
-    --query "platform.enabled" -o tsv 2>/dev/null || true)"
-  if is_true "$enabled"; then desired=true; fi
   current="$(az containerapp show --name "$app_name" --resource-group "$RESOURCE_GROUP" \
-    --query "properties.template.containers[0].env[?name=='EASY_AUTH_ENABLED'].value | [0]" -o tsv 2>/dev/null || true)"
+    --query "properties.template.containers[0].env[?name=='$name'].value | [0]" -o tsv 2>/dev/null || true)"
   [ "$current" = "$desired" ] && return 0
   if az containerapp update --name "$app_name" --resource-group "$RESOURCE_GROUP" \
-    --set-env-vars "EASY_AUTH_ENABLED=$desired" --output none; then
-    printf 'Set EASY_AUTH_ENABLED=%s on %s.\n' "$desired" "$app_name"
+    --set-env-vars "$name=$desired" --output none; then
+    printf 'Set %s=%s on %s.\n' "$name" "$desired" "$app_name"
   else
-    printf "WARNING: Could not set EASY_AUTH_ENABLED=%s on %s. Set it by hand to 'true' only while Easy Auth is on; see docs/authentication_setup.md.\n" \
-      "$desired" "$app_name" >&2
+    printf "WARNING: Could not set %s=%s on %s. Set it by hand to 'true' only while Easy Auth is on; see docs/authentication_setup.md.\n" \
+      "$name" "$desired" "$app_name" >&2
   fi
+}
+
+# The frontend proxy forwards identity headers only while EASY_AUTH_ENABLED is
+# true, and the backend API requires a signed-in identity only while
+# AZURE_REQUIRE_ADMIN_AUTH is true, so keep both in step with whether Easy Auth
+# is really on.
+sync_easy_auth_flag() {
+  local frontend_app="$1" backend_app="${2:-}" enabled desired=false
+  [ -n "$frontend_app" ] || return 0
+  enabled="$(az containerapp auth show --name "$frontend_app" --resource-group "$RESOURCE_GROUP" \
+    --query "platform.enabled" -o tsv 2>/dev/null || true)"
+  if is_true "$enabled"; then desired=true; fi
+  set_container_app_env_flag "$frontend_app" EASY_AUTH_ENABLED "$desired"
+  set_container_app_env_flag "$backend_app" AZURE_REQUIRE_ADMIN_AUTH "$desired"
 }
 
 if ! is_true "${AZURE_ENABLE_EASY_AUTH:-}"; then
   printf '\nAZURE_ENABLE_EASY_AUTH is false; ensuring Easy Auth is disabled.\n'
   disable_container_app_auth "$FRONTEND_APP_NAME"
-  sync_easy_auth_flag "$FRONTEND_APP_NAME"
+  sync_easy_auth_flag "$FRONTEND_APP_NAME" "$BACKEND_APP_NAME"
   exit 0
 fi
 
@@ -239,4 +251,4 @@ if [ -n "$APP_ID" ] && ! grant_admin_app_role "$APP_ID"; then
   printf "WARNING: The admin pages stay closed until someone holds that role; see 'Admin role' in docs/authentication_setup.md to set it up by hand.\n" >&2
 fi
 
-sync_easy_auth_flag "$FRONTEND_APP_NAME"
+sync_easy_auth_flag "$FRONTEND_APP_NAME" "$BACKEND_APP_NAME"

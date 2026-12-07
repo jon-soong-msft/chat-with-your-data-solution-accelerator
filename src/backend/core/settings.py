@@ -342,6 +342,35 @@ class NetworkSettings(BaseSettings):
         )
 
 
+class AuthSettings(BaseSettings):
+    """API authentication toggle.
+
+    Reads: AZURE_REQUIRE_ADMIN_AUTH.
+
+    When ``require_admin_auth`` is True (the default) every protected API
+    router (``/api/admin``, ``/api/history``, ``/api/conversation``,
+    ``/api/files``, ``/api/speech``) requires a caller identity in the
+    ``x-ms-client-principal-id`` header. A request without a valid
+    principal is rejected with 401 before it reaches the handler.
+    ``/api/health`` is the single public exception (a liveness probe).
+
+    The header is trustworthy because the backend's ingress is
+    internal-only: the frontend proxy forwards the principal that
+    Container Apps Easy Auth sets on the frontend (and drops any
+    client-supplied copy), and the Microsoft 365 agent sends the Teams
+    user's object id. Deployments set ``AZURE_REQUIRE_ADMIN_AUTH`` to
+    match whether sign-in is on (see docs/authentication_setup.md).
+
+    Local development runs without sign-in: ``AZURE_REQUIRE_ADMIN_AUTH``
+    is ``false`` in the docker-compose dev stack and ``.env.sample`` so a
+    loopback stack accepts anonymous callers.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="AZURE_", extra="ignore")
+
+    require_admin_auth: bool = True
+
+
 class OrchestratorSettings(BaseSettings):
     """Runtime-tunable orchestrator selection (registry key).
 
@@ -617,6 +646,7 @@ class AppSettings(BaseSettings):
     storage: StorageSettings = Field(default_factory=StorageSettings)
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
     network: NetworkSettings = Field(default_factory=NetworkSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
     orchestrator: OrchestratorSettings = Field(default_factory=OrchestratorSettings)
     web_search: WebSearchSettings = Field(default_factory=WebSearchSettings)
     persona: PersonaSettings = Field(default_factory=PersonaSettings)

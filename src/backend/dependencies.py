@@ -407,9 +407,47 @@ def require_admin(request: Request, settings: SettingsDep) -> None:
     )
 
 
+def require_authenticated_user(request: Request, settings: SettingsDep) -> str:
+    """Authenticate the caller of a protected API router and return their id.
+
+    Reads the ``x-ms-client-principal-id`` header. When it carries a
+    valid GUID the caller is authenticated and the id is returned. When
+    the header is missing or malformed the behavior depends on
+    ``settings.auth.require_admin_auth`` (``AZURE_REQUIRE_ADMIN_AUTH``):
+
+    * required -> raise 401, fail closed, before the handler runs.
+    * not required (sign-in off, or a local run) -> fall back to the
+      anonymous default id.
+
+    Unlike :func:`get_user_id` (which never raises because it only
+    scopes a tenant partition), this dependency is a trust boundary,
+    mounted at router level on ``/api/admin``, ``/api/conversation``,
+    ``/api/history``, ``/api/files`` and ``/api/speech``. The header is
+    trustworthy because the backend's ingress is internal-only: browser
+    calls arrive through the frontend proxy, which forwards the identity
+    headers Container Apps Easy Auth sets on the frontend and drops any
+    client-supplied copy, and the Microsoft 365 agent sends the Teams
+    user's object id. Deployments set ``AZURE_REQUIRE_ADMIN_AUTH`` to
+    match whether sign-in is on.
+    """
+    raw = request.headers.get(_PRINCIPAL_ID_HEADER, "").strip()
+    if raw and _is_valid_guid(raw):
+        return raw
+    if settings.auth.require_admin_auth:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+    return _DEFAULT_USER_ID
+
+
+AuthUserDep = Annotated[str, Depends(require_authenticated_user)]
+
+
 __all__ = [
     "ADMIN_APP_ROLE",
     "AgentsProviderDep",
+    "AuthUserDep",
     "CredentialDep",
     "CredentialProviderDep",
     "DatabaseClientDep",
@@ -430,4 +468,5 @@ __all__ = [
     "get_user_id",
     "get_user_name",
     "require_admin",
+    "require_authenticated_user",
 ]

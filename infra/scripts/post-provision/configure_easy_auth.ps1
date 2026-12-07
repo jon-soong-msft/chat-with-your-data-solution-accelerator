@@ -31,7 +31,10 @@
     Last, it sets EASY_AUTH_ENABLED on the frontend Container App to match
     whether Easy Auth is actually on. The frontend proxy forwards the
     x-ms-client-principal* identity headers to the backend only while that
-    flag is true, because only Easy Auth discards forged copies of them.
+    flag is true, because only Easy Auth discards forged copies of them. It
+    sets AZURE_REQUIRE_ADMIN_AUTH on the backend Container App
+    (AZURE_BACKEND_APP_NAME) to the same value, so the backend API requires a
+    signed-in identity exactly while sign-in is on.
 
     The backend Container App needs no sign-in of its own: its ingress is
     internal-only and the frontend reverse-proxies /api/* to it, so the
@@ -100,25 +103,38 @@ function Save-EasyAuthClientId([string]$AppId) {
     }
 }
 
-function Sync-EasyAuthFlag([string]$AppName) {
-    # The frontend proxy forwards identity headers only while EASY_AUTH_ENABLED
-    # is true, so keep it in step with whether Easy Auth is really on.
+function Set-ContainerAppEnvFlag([string]$AppName, [string]$Name, [string]$Desired) {
     if (-not $AppName) { return }
     try {
-        $Enabled = az containerapp auth show --name $AppName --resource-group $ResourceGroupName `
-            --query "platform.enabled" -o tsv 2>$null
-        $Desired = if ($Enabled -eq "true") { "true" } else { "false" }
         $Current = az containerapp show --name $AppName --resource-group $ResourceGroupName `
-            --query "properties.template.containers[0].env[?name=='EASY_AUTH_ENABLED'].value | [0]" -o tsv 2>$null
+            --query "properties.template.containers[0].env[?name=='$Name'].value | [0]" -o tsv 2>$null
         if ($Current -eq $Desired) { return }
         az containerapp update --name $AppName --resource-group $ResourceGroupName `
-            --set-env-vars "EASY_AUTH_ENABLED=$Desired" --output none
+            --set-env-vars "$Name=$Desired" --output none
         if ($LASTEXITCODE -ne 0) { throw "az containerapp update failed." }
-        Write-Host "Set EASY_AUTH_ENABLED=$Desired on $AppName."
+        Write-Host "Set $Name=$Desired on $AppName."
     } catch {
-        Write-Warning "Could not set EASY_AUTH_ENABLED on ${AppName}: $_"
+        Write-Warning "Could not set $Name on ${AppName}: $_"
         Write-Warning "Set it by hand to 'true' only while Easy Auth is on; see docs/authentication_setup.md."
     }
+}
+
+function Sync-EasyAuthFlag([string]$FrontendApp, [string]$BackendApp) {
+    # The frontend proxy forwards identity headers only while EASY_AUTH_ENABLED
+    # is true, and the backend API requires a signed-in identity only while
+    # AZURE_REQUIRE_ADMIN_AUTH is true, so keep both in step with whether Easy
+    # Auth is really on.
+    if (-not $FrontendApp) { return }
+    try {
+        $Enabled = az containerapp auth show --name $FrontendApp --resource-group $ResourceGroupName `
+            --query "platform.enabled" -o tsv 2>$null
+    } catch {
+        Write-Warning "Could not read the Easy Auth setting of ${FrontendApp}: $_"
+        return
+    }
+    $Desired = if ($Enabled -eq "true") { "true" } else { "false" }
+    Set-ContainerAppEnvFlag $FrontendApp "EASY_AUTH_ENABLED" $Desired
+    Set-ContainerAppEnvFlag $BackendApp "AZURE_REQUIRE_ADMIN_AUTH" $Desired
 }
 
 function Grant-AdminAppRole([string]$AppId) {
@@ -193,12 +209,13 @@ function Grant-AdminAppRole([string]$AppId) {
 }
 
 $FrontendAppName = $env:AZURE_FRONTEND_APP_NAME
+$BackendAppName = $env:AZURE_BACKEND_APP_NAME
 
 if (-not (Test-Flag $env:AZURE_ENABLE_EASY_AUTH)) {
     Write-Host ""
     Write-Host "AZURE_ENABLE_EASY_AUTH is false; ensuring Easy Auth is disabled."
     Disable-ContainerAppAuth $FrontendAppName
-    Sync-EasyAuthFlag $FrontendAppName
+    Sync-EasyAuthFlag $FrontendAppName $BackendAppName
     exit 0
 }
 
@@ -293,4 +310,4 @@ if ($AppId) {
     }
 }
 
-Sync-EasyAuthFlag $FrontendAppName
+Sync-EasyAuthFlag $FrontendAppName $BackendAppName

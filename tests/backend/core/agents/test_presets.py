@@ -13,7 +13,6 @@ from backend.core.agents.presets import (
 )
 from backend.core.persona import active_persona
 
-
 # ---------------------------------------------------------------------------
 # AssistantType enum
 # ---------------------------------------------------------------------------

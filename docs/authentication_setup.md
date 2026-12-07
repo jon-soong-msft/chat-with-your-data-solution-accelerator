@@ -49,6 +49,25 @@ considered, but it needs a SAS URL, which several tenants (including
 Microsoft's own sandbox tenants) block via a "no shared-key storage
 access" policy. The reverse-proxy approach sidesteps that entirely.
 
+## The API requires a signed-in identity
+
+As defense in depth, the backend rejects any call to the chat,
+history, files, speech and admin APIs that doesn't carry a signed-in
+identity (a valid `x-ms-client-principal-id` header) with `401`, before
+the request reaches the handler. `/api/health` stays open as a liveness
+probe. The backend's `AZURE_REQUIRE_ADMIN_AUTH` setting controls this
+check:
+
+- Bicep sets it from `ENABLE_EASY_AUTH`, and the `postprovision` hook
+  re-syncs it with the live sign-in setting, together with the frontend's
+  `EASY_AUTH_ENABLED`.
+- With sign-in off, the check is off too, so the shared default user can
+  still chat.
+- The Microsoft 365 agent sends the Teams user's Microsoft Entra object
+  id, so its requests pass the check.
+- Local and Docker Compose runs have no sign-in, so `.env.sample` and
+  `docker/docker-compose.dev.yml` set it to `false`.
+
 ## Signing out
 
 Once signed in, the account avatar in the top-right of the header opens a
@@ -106,8 +125,9 @@ those roles assigns the first admin as described below.
   `EASY_AUTH_ENABLED` setting is `true`. Bicep sets it from
   `ENABLE_EASY_AUTH`, and the `postprovision` hook re-syncs it with the
   live sign-in setting. If you turn Easy Auth on or off by hand in the
-  Azure portal, set `EASY_AUTH_ENABLED` on the frontend Container App to
-  match (`true` only while Easy Auth is on), or run `azd provision`.
+  Azure portal, set `EASY_AUTH_ENABLED` on the frontend Container App and
+  `AZURE_REQUIRE_ADMIN_AUTH` on the backend Container App to match (`true`
+  only while Easy Auth is on), or run `azd provision`.
 
 > [!IMPORTANT]
 > The backend trusts the identity headers it receives from the frontend
@@ -147,11 +167,11 @@ azd env set ENABLE_EASY_AUTH false
 ```
 
 Flipping the flag back and forth is safe to re-run: the hook enables or
-disables sign-in on the frontend Container App to match, without touching
-the underlying app registration. The backend's ingress stays internal
-either way — the two concerns are independent. While sign-in is off, the
-admin pages and API are closed in deployed environments (see
-[Admin role](#admin-role)).
+disables sign-in on the frontend Container App, and the backend's API
+identity check, to match, without touching the underlying app
+registration. The backend's ingress stays internal either way — the two
+concerns are independent. While sign-in is off, the admin pages and API
+are closed in deployed environments (see [Admin role](#admin-role)).
 
 ## Troubleshooting / manual configuration
 

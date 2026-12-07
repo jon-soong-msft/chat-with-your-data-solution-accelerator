@@ -1,7 +1,7 @@
 """Guard: the Easy Auth hook keeps sign-in working behind the Application Gateway.
 
 ``configure_easy_auth.ps1`` / ``.sh`` run against stub ``az`` and ``azd``
-commands that record every call. Two behaviors matter for the gateway edge:
+commands that record every call. Behaviors that matter for sign-in:
 
 * A recreated frontend Container App (no identity provider wired yet) is wired
   to the registration saved in ``AZURE_EASY_AUTH_CLIENT_ID`` rather than one
@@ -9,6 +9,8 @@ commands that record every call. Two behaviors matter for the gateway edge:
 * With ``AZURE_APP_GATEWAY_ENABLED`` true, Easy Auth builds its redirect URLs
   from the ``X-Original-Host`` / ``X-Forwarded-Proto`` headers the gateway
   adds; without the gateway it ignores forwarded headers.
+* The backend's ``AZURE_REQUIRE_ADMIN_AUTH`` API identity check follows
+  whether Easy Auth is on.
 """
 
 import os
@@ -70,7 +72,9 @@ def answer() -> str:
     if args[:4] == ["ad", "app", "credential", "reset"]:
         return "stub-secret"
     if args[:3] == ["containerapp", "auth", "show"]:
-        return "true" if "platform.enabled" in args else "microsoft-provider-authentication-secret"
+        if "platform.enabled" in args:
+            return env.get("STUB_AUTH_ENABLED", "true")
+        return "microsoft-provider-authentication-secret"
     if args[:3] == ["containerapp", "secret", "list"]:
         return "1"
     if args[:3] == ["ad", "sp", "show"]:
@@ -80,6 +84,8 @@ def answer() -> str:
     if args[:3] == ["rest", "--method", "get"]:
         return "1"
     if args[:2] == ["containerapp", "show"]:
+        if args[args.index("--name") + 1] == env.get("AZURE_BACKEND_APP_NAME"):
+            return env.get("STUB_BACKEND_FLAG", "true")
         return "true"
     return ""
 
@@ -274,3 +280,44 @@ def test_without_the_gateway_forwarded_headers_are_ignored_and_the_client_id_is_
             "unit-test",
         ]
     ]
+
+
+@pytest.mark.parametrize("shell", ["pwsh", "bash"])
+@pytest.mark.parametrize(
+    ("enable_easy_auth", "auth_enabled", "current", "expected"),
+    [
+        ("true", "true", "false", "AZURE_REQUIRE_ADMIN_AUTH=true"),
+        ("false", "false", "true", "AZURE_REQUIRE_ADMIN_AUTH=false"),
+        ("true", "true", "true", None),
+    ],
+    ids=["sign-in-on", "sign-in-off", "already-in-step"],
+)
+def test_backend_api_identity_check_follows_sign_in(
+    shell: str,
+    enable_easy_auth: str,
+    auth_enabled: str,
+    current: str,
+    expected: str | None,
+    tmp_path: Path,
+) -> None:
+    backend = "ca-backend-cwyd001"
+    run = _run_hook(
+        shell,
+        tmp_path / shell,
+        {
+            "AZURE_ENABLE_EASY_AUTH": enable_easy_auth,
+            "AZURE_BACKEND_APP_NAME": backend,
+            "STUB_AUTH_ENABLED": auth_enabled,
+            "STUB_BACKEND_FLAG": current,
+            "STUB_WIRED_CLIENT_ID": _NAMED_APP_ID,
+            "STUB_APP_IDS": _NAMED_APP_ID,
+        },
+    )
+
+    assert run.returncode == 0, run.output
+    backend_updates = [
+        _option(call, "--set-env-vars")
+        for call in _az(run, "containerapp", "update")
+        if _option(call, "--name") == [backend]
+    ]
+    assert backend_updates == ([[expected]] if expected else []), run.output
