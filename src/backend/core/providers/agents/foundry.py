@@ -40,9 +40,9 @@ from agent_framework import Agent, ToolTypes
 # installed and importable. Suppress at the SDK boundary per Hard Rule
 # #11(a); clears when the SDK ships a `py.typed` marker or when we
 # vendor a minimal local stub.
-from agent_framework_foundry import (
+from agent_framework_foundry import (  # pyright: ignore[reportMissingTypeStubs]
     FoundryChatClient,
-)  # pyright: ignore[reportMissingTypeStubs]
+)
 from azure.ai.projects.aio import AIProjectClient
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import AzureError

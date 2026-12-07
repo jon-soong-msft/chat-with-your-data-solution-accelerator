@@ -42,15 +42,16 @@ Run the checks that CI runs before you open a pull request:
 ```bash
 uv run pytest                # backend, functions, infra and shared gate tests
 make lint                    # black --check and flake8
+make typecheck               # pyright, strict over backend, functions core and M365 agent
 npm test -- --run            # web app tests (vitest)
 ```
 
 On Node.js 25 or later, set `NODE_OPTIONS=--no-experimental-webstorage` before `npm test`, so the
 tests use the browser-like `localStorage` of their test environment instead of Node's own.
 
-`make typecheck` runs pyright in strict mode over the backend, the functions core and the
-Microsoft 365 agent. It isn't part of CI yet and still reports some issues at SDK boundaries; don't
-add new ones.
+`make typecheck` must report zero errors. Where a third-party SDK's type information is incomplete,
+suppress the specific rule on the line pyright reports (`# pyright: ignore[<rule>]`) with a comment
+that names the SDK boundary.
 
 To run the whole stack locally with Docker Compose, see
 [docs/LocalDevelopmentSetup.md](docs/LocalDevelopmentSetup.md). Python packages are managed with

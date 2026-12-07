@@ -306,7 +306,8 @@ describe("App navigation", () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe("/admin/ingest");
     });
-    expect(screen.getByTestId("ingest-data")).toBeInTheDocument();
+    // The admin access gate renders the page once the admin probe settles.
+    expect(await screen.findByTestId("ingest-data")).toBeInTheDocument();
     await flushAdminProbe();
   });
 

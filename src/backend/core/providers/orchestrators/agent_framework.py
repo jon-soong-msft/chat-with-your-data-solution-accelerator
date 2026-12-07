@@ -317,9 +317,7 @@ class AgentFrameworkOrchestrator(OrchestratorBase):
                     # declines on) what it has. `max_tool_calls` lives on the
                     # OpenAI-specific options subclass, set past the base
                     # `ChatOptions` TypedDict like `reasoning` above.
-                    options["max_tool_calls"] = (
-                        MAX_HOSTED_TOOL_CALLS  # pyright: ignore[reportGeneralTypeIssues]
-                    )
+                    options["max_tool_calls"] = MAX_HOSTED_TOOL_CALLS  # pyright: ignore[reportGeneralTypeIssues]  # fmt: skip
                 stream = agent.run(
                     oss_messages,
                     stream=True,

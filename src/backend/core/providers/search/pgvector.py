@@ -138,9 +138,9 @@ class PgVector(BaseSearch):
         try:
             rows = cast(
                 "list[Mapping[str, Any]]",
-                await self._pool.fetch(
+                await self._pool.fetch(  # pyright: ignore[reportUnknownMemberType]
                     sql, *params
-                ),  # pyright: ignore[reportUnknownMemberType]
+                ),
             )
         except asyncpg.PostgresError:
             # SDK boundary per Hard Rule #14: structured-log with the
@@ -170,9 +170,9 @@ class PgVector(BaseSearch):
         try:
             rows = cast(
                 "list[Mapping[str, Any]]",
-                await self._pool.fetch(
+                await self._pool.fetch(  # pyright: ignore[reportUnknownMemberType]
                     sql, source
-                ),  # pyright: ignore[reportUnknownMemberType]
+                ),
             )
         except asyncpg.PostgresError:
             logger.exception(
@@ -268,9 +268,9 @@ class PgVector(BaseSearch):
         try:
             rows = cast(
                 "list[Mapping[str, Any]]",
-                await self._pool.fetch(
+                await self._pool.fetch(  # pyright: ignore[reportUnknownMemberType]
                     sql, *params
-                ),  # pyright: ignore[reportUnknownMemberType]
+                ),
             )
         except asyncpg.PostgresError:
             logger.exception(
@@ -325,9 +325,9 @@ class PgVector(BaseSearch):
                 "(content_vector vector_cosine_ops);"
             )
             try:
-                await self._pool.execute(
+                await self._pool.execute(  # pyright: ignore[reportUnknownMemberType]
                     sql
-                )  # pyright: ignore[reportUnknownMemberType]
+                )
             except asyncpg.PostgresError:
                 logger.exception(
                     "pgvector ensure_schema failed",

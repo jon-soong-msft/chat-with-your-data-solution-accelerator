@@ -16,8 +16,8 @@ import logging
 import os
 
 from azure.monitor.opentelemetry import (
-    configure_azure_monitor,
-)  # pyright: ignore[reportUnknownVariableType]
+    configure_azure_monitor,  # pyright: ignore[reportUnknownVariableType]
+)
 
 logger = logging.getLogger(__name__)
 

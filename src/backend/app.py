@@ -22,8 +22,8 @@ from typing import Any, AsyncGenerator
 from azure.ai.contentsafety.aio import ContentSafetyClient
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.monitor.opentelemetry import (
-    configure_azure_monitor,
-)  # pyright: ignore[reportUnknownVariableType]
+    configure_azure_monitor,  # pyright: ignore[reportUnknownVariableType]
+)
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 

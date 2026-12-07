@@ -92,7 +92,9 @@ def map_function_exceptions(
                 return json_response(
                     ErrorEnvelope(
                         error=ErrorType.VALIDATION_ERROR,
-                        details=exc.errors(include_input=False),
+                        details=[
+                            dict(error) for error in exc.errors(include_input=False)
+                        ],
                     ).model_dump(exclude_none=True),
                     status,
                 )

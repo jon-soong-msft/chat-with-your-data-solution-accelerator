@@ -51,6 +51,7 @@ document keys via ``BaseParser.make_chunk_id(source, index)``.
 """
 
 import logging
+from typing import IO, cast
 
 from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.ai.documentintelligence.models import AnalyzeResult
@@ -298,7 +299,10 @@ class DocumentIntelligenceParser(BaseParser):
         try:
             poller = await client.begin_analyze_document(
                 self._settings.document_intelligence.model_id,
-                content,
+                # SDK boundary (Hard Rule #11(a)): the overloads declare only
+                # IO[bytes], but the SDK sends a bytes body as-is (see
+                # _ANALYZE_CONTENT_TYPE), which avoids copying the document.
+                cast(IO[bytes], content),
                 content_type=_ANALYZE_CONTENT_TYPE,
             )
             result = await poller.result()
