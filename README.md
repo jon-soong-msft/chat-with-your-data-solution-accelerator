@@ -20,7 +20,7 @@ Application Gateway WAF edge, and a fully automated `azd up`.
 
 </div>
 
-![The AI Office view: the assistant searches the knowledge library while the chat panel shows its progress](docs/images/screenshot-office.png)
+![The AI Office view: the assistant's isometric office beside the chat panel, with starter questions to begin a conversation](docs/images/screenshot-office.png)
 
 > [!IMPORTANT]
 > With any AI solution you create using this accelerator, you are responsible for assessing all associated risks and
