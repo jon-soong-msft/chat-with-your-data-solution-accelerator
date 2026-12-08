@@ -1,7 +1,7 @@
 ---
 title: Customizing azd parameters
 description: Override the deployment parameters for Chat with Your Data before running azd up.
-ms.date: 2026-11-11
+ms.date: 2026-12-08
 ms.topic: reference
 ---
 
@@ -20,7 +20,8 @@ By default the deployment uses your environment name as a prefix to keep Azure r
 | Name | Type | Default | Purpose |
 |------|------|---------|---------|
 | `AZURE_ENV_NAME` | string | (prompted) | Environment name prefix for all resources (3–16 alphanumeric characters). |
-| `AZURE_LOCATION` | string | (prompted) | Region for the resource group and regional resources. |
+| `AZURE_LOCATION` | string | (prompted) | Region for the resource group and the non-AI resources: `australiaeast`, `eastus2`, `japaneast`, `malaysiawest` or `uksouth`. `malaysiawest` offers no AI services, so pair it with `AZURE_AI_SERVICE_LOCATION=southeastasia`. |
+| `DEPLOYMENT_FLAVOR` | string | `avm-waf` | Infrastructure flavor: `avm-waf` (Azure Verified Modules, WAF-aligned), `avm` (Azure Verified Modules, not WAF-aligned) or `bicep` (plain Bicep). See [Choose the deployment topology](DeploymentGuide.md#31-choose-the-deployment-topology-optional). |
 
 ## Persona
 
@@ -36,7 +37,7 @@ The database type is chosen once and is locked after deployment. It sets both th
 
 | Name | Type | Default | Purpose |
 |------|------|---------|---------|
-| `DATABASE_TYPE` | string | `postgresql` | `postgresql` (PostgreSQL Flexible Server + pgvector) or `cosmosdb` (Cosmos DB + Azure AI Search). |
+| `DATABASE_TYPE` | string | `cosmosdb` | `cosmosdb` (Cosmos DB + Azure AI Search) or `postgresql` (PostgreSQL Flexible Server + pgvector; Azure AI Search isn't deployed). |
 
 See [Chat history](chat_history.md) and [PostgreSQL](postgreSQL.md).
 
@@ -44,7 +45,7 @@ See [Chat history](chat_history.md) and [PostgreSQL](postgreSQL.md).
 
 | Name | Type | Default | Purpose |
 |------|------|---------|---------|
-| `AZURE_AI_SERVICE_LOCATION` | string | (`AZURE_LOCATION`) | Region for Azure AI Services and Foundry; restricted to regions with capacity for the chat model. |
+| `AZURE_AI_SERVICE_LOCATION` | string | (prompted) | Region for Azure AI Services and Foundry, restricted to regions that offer the chat model as GlobalStandard: `australiaeast`, `canadaeast`, `eastus2`, `japaneast`, `koreacentral`, `polandcentral`, `southeastasia`, `swedencentral`, `switzerlandnorth`, `uaenorth`, `uksouth` or `westus3`. In `southeastasia`, also set `AZURE_EMBEDDING_MODEL_DEPLOYMENT_TYPE=GlobalStandard`. |
 | `AZURE_GPT_MODEL_NAME` | string | `gpt-5.6-sol` | Chat model name. |
 | `AZURE_GPT_MODEL_VERSION` | string | `2026-07-09` | Chat model version. |
 | `AZURE_GPT_MODEL_DEPLOYMENT_TYPE` | string | `GlobalStandard` | Chat model deployment type. |
@@ -66,20 +67,36 @@ See [Model configuration](model_configuration.md) and [Model quota settings](azu
 
 See [Document ingestion](document_ingestion.md).
 
+## Web search
+
+| Name | Type | Default | Purpose |
+|------|------|---------|---------|
+| `CWYD_WEB_SEARCH_ALLOWED_DOMAINS` | string | (empty) | Comma-separated domains the `agent_framework` orchestrator may search and cite alongside your documents, for example `learn.microsoft.com,www.contoso.com`. Results from any other site are never returned. Empty turns web search off. The `langgraph` orchestrator ignores this setting. |
+
+The admin **Data set** page shows the allowed domains. A persona package can set them in its `deployment.env`.
+
+## Sign-in and Microsoft 365
+
+| Name | Type | Default | Purpose |
+|------|------|---------|---------|
+| `ENABLE_EASY_AUTH` | boolean | `true` | Microsoft Entra ID sign-in (Container Apps built-in auth) on the web app, with the **Admin** app role for the admin pages. The postprovision hook configures it and makes you the first admin. Set it to `false` to skip sign-in, for example when the tenant restricts app registration creation. See [Authentication setup](authentication_setup.md). |
+| `ENABLE_M365_AGENT` | boolean | `false` | Add the Microsoft 365 Copilot and Teams custom engine agent: an Azure Bot and the agent's Container App. The postprovision hook publishes the app to your Teams app catalog and installs it for you. See [Microsoft 365 Copilot custom engine agent](m365_copilot_agent.md). |
+| `M365_AGENT_DISPLAY_NAME` | string | `Chat With Your Data` | Display name of the Azure Bot when `ENABLE_M365_AGENT` is `true`. A persona package can set it. |
+
 ## Reliability and security
 
-These flags align the deployment with the Well-Architected Framework and apply to the WAF deployment profile (`main.waf.parameters.json`).
+These flags align the deployment with the Well-Architected Framework. Monitoring, scalability and private networking are on by default; for a lighter development deployment, see [Choose the deployment topology](DeploymentGuide.md#31-choose-the-deployment-topology-optional).
 
 | Name | Type | Default | Purpose |
 |------|------|---------|---------|
 | `ENABLE_TELEMETRY` | boolean | `true` | Send anonymized module usage telemetry. |
-| `ENABLE_MONITORING` | boolean | `false` | Deploy Log Analytics and Application Insights and wire diagnostic settings. |
+| `ENABLE_MONITORING` | boolean | `true` | Deploy Log Analytics and Application Insights and wire diagnostic settings. |
 | `LOG_ANALYTICS_RETENTION_DAYS` | integer | `365` | Days the Log Analytics workspace keeps logs available to query (30-730): Application Insights telemetry, container logs and resource diagnostic logs. Applies only to a workspace the deployment creates. Retention beyond the included period (31 days, or 90 for Application Insights telemetry) is billed per GB. |
 | `ENABLE_SCALABILITY` | boolean | `true` | Higher SKUs and autoscale on Container Apps, Azure AI Search, and PostgreSQL. |
 | `ENABLE_REDUNDANCY` | boolean | `false` | Zone-redundant and paired-region failover on the data and compute resources. |
 | `ENABLE_PRIVATE_NETWORKING` | boolean | `true` | Deploy a virtual network, private endpoints, and Bastion, and disable public network access on data-plane resources. |
-| `AZURE_ENV_VM_ADMIN_USERNAME` | string | (empty) | Jumpbox VM admin username (used when private networking is enabled). |
-| `AZURE_ENV_VM_ADMIN_PASSWORD` | string | (empty) | Jumpbox VM admin password (used when private networking is enabled). |
+| `AZURE_ENV_VM_ADMIN_USERNAME` | string | `testvmuser` | Jumpbox VM admin username (used when private networking is enabled). |
+| `AZURE_ENV_VM_ADMIN_PASSWORD` | string | (derived) | Jumpbox VM admin password (used when private networking is enabled). When unset, it's derived from the subscription and the environment name, so set your own. |
 | `AZURE_ENV_JUMPBOX_SIZE` | string | `Standard_D2s_v5` | Jumpbox VM size (used when private networking is enabled). |
 
 ## Application Gateway WAF edge
@@ -91,6 +108,7 @@ An optional Application Gateway WAF v2 in front of the app. Turning it on makes 
 | `ENABLE_APP_GATEWAY` | boolean | `false` | Deploy the gateway and make the Container Apps environment internal. |
 | `APP_GATEWAY_WAF_MODE` | string | `Prevention` | `Prevention` blocks matching requests; `Detection` only logs them. |
 | `APP_GATEWAY_HOSTNAME` | string | (empty) | Your own host name. Needs your own certificate and a DNS CNAME record. Empty uses `<label>.<REGION>.cloudapp.azure.com`. |
+| `APP_GATEWAY_DNS_LABEL` | string | (derived) | DNS label (`<label>`) of the gateway's public IP. Derived once from the solution suffix and saved by the preprovision hook. |
 | `APP_GATEWAY_CERT_PFX_PATH` | string | (empty) | Path to your own PFX certificate. Empty generates a self-signed certificate. |
 | `APP_GATEWAY_CERT_PASSWORD` | string | (generated) | Password of your PFX; generated for the self-signed certificate. |
 | `APP_GATEWAY_ALLOWED_COUNTRY_CODES` | string | (empty) | Comma-separated ISO country codes allowed to reach the app, for example `MY`. Empty allows every country. |
@@ -128,11 +146,23 @@ Deploy in PostgreSQL mode:
 azd env set DATABASE_TYPE postgresql
 ```
 
-Turn on monitoring and private networking:
+Deploy a lighter development topology without the private network:
 
 ```bash
-azd env set ENABLE_MONITORING true
-azd env set ENABLE_PRIVATE_NETWORKING true
+azd env set ENABLE_PRIVATE_NETWORKING false
+azd env set ENABLE_SCALABILITY false
+```
+
+Let the assistant search and cite allow-listed websites:
+
+```bash
+azd env set CWYD_WEB_SEARCH_ALLOWED_DOMAINS learn.microsoft.com
+```
+
+Add the Microsoft 365 Copilot and Teams agent:
+
+```bash
+azd env set ENABLE_M365_AGENT true
 ```
 
 ## Notes
